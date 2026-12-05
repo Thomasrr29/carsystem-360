@@ -1,9 +1,6 @@
 """Frente de negocio: campañas, cartera, conocimiento, prueba de la IA y punto de reorden."""
 
 import sqlite3
-from datetime import date
-from decimal import Decimal
-
 from conftest import iniciar
 
 from app import campanas, cartera, db, gemini, make, precios, prueba_ia
@@ -33,56 +30,101 @@ def _capturar_make(monkeypatch) -> list[dict]:
 # ---------- base ----------
 
 def test_la_base_publicada_recibe_las_columnas_nuevas(tmp_path, monkeypatch):
-    """Railway ya tiene una base: arrancar con el código nuevo agrega las columnas sin borrar nada."""
+    """Railway ya tiene una base: arrancar con el código nuevo agrega las columnas sin borrar nada,
+    migra los valores por defecto viejos y quita los parámetros que ya no se usan."""
     ruta = tmp_path / "vieja.db"
-    vieja = db.ESQUEMA.replace(",\n    segmento TEXT", "").replace(",\n    alerta_roas TEXT", "")
+    vieja = db.ESQUEMA
+    for _, columna, tipo in db.COLUMNAS_NUEVAS:
+        vieja = vieja.replace(f",\n    {columna} {tipo}", "")
     conexion = sqlite3.connect(ruta)
     conexion.executescript(vieja)
+    conexion.executemany("INSERT INTO parametros (clave, valor) VALUES (?, ?)",
+                         [("margen_minimo", "0.15"), ("umbral_roas", "3.5"), ("margen_taller", "0.25")])
+    conexion.commit()
     conexion.close()
     monkeypatch.setenv("DB_PATH", str(ruta))
     db.iniciar_base()
     conexion = sqlite3.connect(ruta)
-    assert "segmento" in {f[1] for f in conexion.execute("PRAGMA table_info(solicitudes)")}
-    assert "alerta_roas" in {f[1] for f in conexion.execute("PRAGMA table_info(campanas)")}
+    for tabla, columna, _ in db.COLUMNAS_NUEVAS:
+        assert columna in {f[1] for f in conexion.execute(f"PRAGMA table_info({tabla})")}, columna
+    parametros = dict(conexion.execute("SELECT clave, valor FROM parametros"))
+    assert parametros["margen_minimo"] == "0.20"  # tenía el valor por defecto viejo
+    assert parametros["umbral_roas"] == "3.5"  # gerencia lo había cambiado: se respeta
+    assert "margen_taller" not in parametros
+    assert conexion.execute("SELECT precio_lista_cop FROM referencias WHERE sku = 'EL-402'").fetchone()[0] == 690000
     conexion.close()
 
 
 # ---------- cartera y regla por segmento ----------
 
-CORTES = cartera.Cortes.desde_parametros(
-    {"rfm_dias_activo": "90", "rfm_compras_recurrente": "2", "descuento_recurrente": "0.05", "descuento_dormido": "0.05"}
-)
+CORTES = cartera.Cortes(aliado_compras=3, aliado_valor=1_000_000, frecuente_compras=2)
 
 
-def test_segmentos_de_la_cartera():
-    assert cartera.segmento(0, 0, CORTES) is None
-    assert cartera.segmento(1, 10, CORTES) == "Una compra"
-    assert cartera.segmento(3, 10, CORTES) == "Recurrente"
-    assert cartera.segmento(3, 91, CORTES) == "Dormido"
+def test_segmentos_del_documento():
+    assert cartera.segmento("Particular", 0, 0, False, CORTES) is None
+    assert cartera.segmento("Particular", 1, 500_000, False, CORTES) == precios.NUEVOS
+    assert cartera.segmento("Particular", 2, 100_000, False, CORTES) == precios.FRECUENTES
+    assert cartera.segmento("Taller", 2, 900_000, False, CORTES) == precios.NUEVOS
+    assert cartera.segmento("Taller", 3, 100_000, False, CORTES) == precios.ALIADOS
+    assert cartera.segmento("Taller", 1, 1_000_001, False, CORTES) == precios.ALIADOS
+    assert cartera.segmento("Taller", 0, 0, True, CORTES) == precios.ALIADOS
 
 
-def test_el_descuento_de_segmento_nunca_baja_del_margen_minimo():
-    regla = precios.Regla(Decimal("0.35"), Decimal("0.25"), Decimal("0.15"), None)
-    assert precios.precio_unitario(100_000, "Taller", regla, Decimal(0), date(2026, 12, 5), Decimal("0.5")) == 115_000
-
-
-def test_oferta_y_segmento_no_se_suman():
-    regla = precios.Regla(Decimal("0.35"), Decimal("0.25"), Decimal("0.10"), date(2026, 12, 31))
-    con_oferta = precios.precio_unitario(100_000, "Particular", regla, Decimal("0.10"), date(2026, 12, 5), Decimal("0.05"))
-    solo_oferta = precios.precio_unitario(100_000, "Particular", regla, Decimal("0.10"), date(2026, 12, 5))
-    assert con_oferta == solo_oferta == 121_500
-
-
-def test_el_cliente_recurrente_recibe_su_descuento(cliente):
+def test_el_particular_frecuente_recibe_su_descuento(cliente):
     iniciar(cliente, "asesora@prueba.co", "clave-asesora-1")
+    primera = cliente.post("/api/solicitudes", json=SOLICITUD | {"canal": "Mostrador"}).json()
+    assert (primera["precio_unitario"], primera["segmento"]) == (128_000, "Prospecto")
     for _ in range(2):
         codigo = cliente.post("/api/solicitudes", json=SOLICITUD | {"canal": "Mostrador"}).json()["codigo"]
         _cerrar(cliente, codigo)
     tercera = cliente.post("/api/solicitudes", json=SOLICITUD | {"canal": "Mostrador", "correo": "PISTON@prueba.co"}).json()
-    # Precio de lista 110.700 (costo 82.000 × 1,35); con 5 % de Recurrente: 105.165 -> 105.200.
-    assert tercera["precio_unitario"] == 105_200
+    # TEST-02: FR-101 con 4 % de Particular Frecuente = 122.880.
+    assert tercera["precio_unitario"] == 122_880
     solicitud = cliente.get(f"/api/solicitudes/{tercera['codigo']}").json()["solicitud"]
-    assert solicitud["segmento"] == "Recurrente"
+    assert solicitud["segmento"] == precios.FRECUENTES and solicitud["precio_lista"] == 128_000
+    assert solicitud["regla_precio"] == "Particulares Frecuentes 4 %"
+
+
+def test_taller_con_credito_es_aliado_y_tiene_8_por_ciento_desde_2_unidades(cliente):
+    taller = SOLICITUD | {"canal": "Mostrador", "correo": "la80@prueba.co", "tipo_cliente": "Taller", "sku": "MO-202"}
+    iniciar(cliente, "asesora@prueba.co", "clave-asesora-1")
+    cliente.post("/api/solicitudes", json=taller)
+    assert cliente.put("/api/cartera/credito", json={"correo": "la80@prueba.co", "dias": 30}).status_code == 403
+    iniciar(cliente, "gerente@prueba.co", "clave-gerente-1")
+    assert cliente.put("/api/cartera/credito", json={"correo": "la80@prueba.co", "dias": 45}).status_code == 422
+    assert cliente.put("/api/cartera/credito", json={"correo": "piston@prueba.co", "dias": 30}).status_code == 404
+    assert cliente.put("/api/cartera/credito", json={"correo": "la80@prueba.co", "dias": 30}).status_code == 200
+    # TEST-01: MO-202 × 3 para Taller Aliado = 386.400 c/u.
+    tres = cliente.post("/api/solicitudes", json=taller | {"cantidad": 3}).json()
+    assert (tres["precio_unitario"], tres["segmento"]) == (386_400, precios.ALIADOS)
+    assert cliente.post("/api/solicitudes", json=taller).json()["precio_unitario"] == 420_000
+    datos = cliente.get("/api/cartera").json()
+    aliado = next(c for c in datos["clientes"] if c["correo"] == "la80@prueba.co")
+    assert aliado["segmento"] == precios.ALIADOS and aliado["credito_dias"] == 30
+    assert len(datos["expediente"]) == 12
+
+
+def test_cupon_de_inauguracion(cliente, monkeypatch):
+    from datetime import datetime
+
+    from app import config
+    monkeypatch.setattr(config, "ahora", lambda: datetime(2026, 10, 10, 9, 0, tzinfo=config.ZONA))
+    iniciar(cliente, "asesora@prueba.co", "clave-asesora-1")
+    nuevo = SOLICITUD | {"canal": "Web", "sku": "EL-402", "correo": "nuevo@prueba.co"}
+    assert cliente.post("/api/solicitudes", json=nuevo | {"cupon": "NOEXISTE"}).status_code == 422
+    con_cupon = cliente.post("/api/solicitudes", json=nuevo | {"cupon": "carsystem6"}).json()
+    assert (con_cupon["precio_unitario"], con_cupon["promo_status"]) == (648_600, "ACTIVE")  # TEST-03
+    _cerrar(cliente, con_cupon["codigo"])
+    otra = cliente.post("/api/solicitudes", json=nuevo | {"cupon": "CARSYSTEM6", "sku": "FI-601"}).json()
+    assert (otra["precio_unitario"], otra["promo_status"]) == (59_000, "ALREADY_USED")
+    catalogo = cliente.get("/api/referencias").json()
+    assert catalogo["cupon"]["codigo"] == "CARSYSTEM6"
+    assert {r["sku"]: r["precio_cupon"] for r in catalogo["referencias"]}["EL-402"] == 648_600
+
+    monkeypatch.setattr(config, "ahora", lambda: datetime(2026, 10, 25, 9, 0, tzinfo=config.ZONA))
+    vencido = cliente.post("/api/solicitudes", json=nuevo | {"correo": "otro@prueba.co", "cupon": "CARSYSTEM6", "sku": "FI-601"}).json()
+    assert (vencido["precio_unitario"], vencido["promo_status"]) == (59_000, "EXPIRED")  # TEST-04
+    assert cliente.get("/api/referencias").json()["cupon"] is None
 
 
 def test_cartera_solo_la_ve_gerencia(cliente):
@@ -92,53 +134,74 @@ def test_cartera_solo_la_ve_gerencia(cliente):
     assert cliente.get("/api/cartera").status_code == 403
     iniciar(cliente, "gerente@prueba.co", "clave-gerente-1")
     datos = cliente.get("/api/cartera").json()
-    assert datos["clientes"][0]["segmento"] == "Una compra"
-    assert {s["segmento"]: s["clientes"] for s in datos["resumen"]} == {"Recurrente": 0, "Una compra": 1, "Dormido": 0}
+    assert datos["clientes"][0]["segmento"] == precios.NUEVOS
+    assert {s["segmento"]: s["clientes"] for s in datos["resumen"]} == {precios.ALIADOS: 0, precios.FRECUENTES: 0, precios.NUEVOS: 1}
 
 
 # ---------- campañas ----------
 
-def test_escenario_recorta_primero_la_de_peor_roas():
-    lista = [
-        {"codigo": "A", "inversion_cop": 1000, "ingresos": 5000, "roas": 5.0},
-        {"codigo": "B", "inversion_cop": 1000, "ingresos": 1000, "roas": 1.0},
+PARAMETROS = {"umbral_roas": "3.10", "cpa_maximo": "202455"}
+
+
+def test_escenario_del_documento():
+    """Línea base y escenario −20 % del Módulo 01: ventas constantes, solo LANZ26 supera 3,10x."""
+    base = [
+        {"codigo": "WA-CMP01", "nombre": "", "inversion_cop": 650_000, "ventas": 1, "ingresos": 59_000},
+        {"codigo": "WA-CMP02", "nombre": "", "inversion_cop": 850_000, "ventas": 2, "ingresos": 1_539_000},
+        {"codigo": "WA-LANZ26", "nombre": "", "inversion_cop": 1_500_000, "ventas": 7, "ingresos": 4_377_386},
     ]
-    escenario = campanas.escenario_recorte(lista)
-    assert escenario["inversion_nueva"] == 1600
-    nuevas = {f["codigo"]: f["inversion_nueva"] for f in escenario["campanas"]}
-    assert nuevas == {"A": 1000, "B": 600}
-    assert escenario["roas_estimado"] == 3.5
+    for c in base:
+        c |= {"roas": campanas.roas(c["ingresos"], c["inversion_cop"]), "cpa": campanas.cpa(c["inversion_cop"], c["ventas"])}
+    assert [(c["roas"], c["cpa"]) for c in base] == [(0.09, 650_000), (1.81, 425_000), (2.92, 214_285)]
+    escenario = campanas.escenario_recorte(base, PARAMETROS)
+    filas = {f["codigo"]: f for f in escenario["campanas"]}
+    assert [(f["inversion_nueva"], f["roas_nuevo"], f["cpa_nuevo"]) for f in filas.values()] == [
+        (520_000, 0.11, 520_000), (680_000, 2.26, 340_000), (1_200_000, 3.65, 171_428)]
+    assert [f["estado"] for f in filas.values()] == ["bajo umbral", "bajo umbral", "óptimo"]
+
+
+def test_campanas_sembradas_con_linea_base(cliente):
+    iniciar(cliente, "gerente@prueba.co", "clave-gerente-1")
+    datos = cliente.get("/api/campanas").json()
+    lista = {c["codigo"]: c for c in datos["campanas"]}
+    assert set(lista) == {"WA-CMP01", "WA-CMP02", "WA-CMP03", "WA-CMP04", "WA-LANZ26"}
+    assert (lista["WA-LANZ26"]["roas"], lista["WA-LANZ26"]["cpa"]) == (2.92, 214_285)
+    assert lista["WA-CMP03"]["estado"] == "sin inversión"
+    assert datos["cpa_maximo"] == 202_455 and datos["escenario"]["ahorro"] == 600_000
 
 
 def test_campana_con_embudo_roas_y_alerta_una_sola_vez(cliente, monkeypatch):
     avisos = _capturar_make(monkeypatch)
     monkeypatch.setenv("MAKE_WEBHOOK_COTIZACIONES", "https://hook.invalid/prueba")
     iniciar(cliente, "gerente@prueba.co", "clave-gerente-1")
-    assert cliente.post("/api/campanas", json={"codigo": "wa-cmp01", "nombre": "WhatsApp", "inversion_cop": 1_000_000}).status_code == 201
-    assert cliente.post("/api/campanas", json={"codigo": "WA-CMP01", "nombre": "Otra", "inversion_cop": 1}).status_code == 409
+    assert cliente.post("/api/campanas", json={"codigo": "wa-test1", "nombre": "Prueba", "inversion_cop": 1_000_000}).status_code == 201
+    assert cliente.post("/api/campanas", json={"codigo": "WA-TEST1", "nombre": "Otra", "inversion_cop": 1}).status_code == 409
 
-    assert cliente.post("/api/visitas", json={"codigo": "wa-cmp01"}).status_code == 204
+    assert cliente.post("/api/visitas", json={"codigo": "wa-test1"}).status_code == 204
     assert cliente.post("/api/visitas", json={"codigo": "<script>"}).status_code == 422
-    codigos = [cliente.post("/api/solicitudes", json=SOLICITUD | {"canal": "Campaña", "codigo_campana": "WA-CMP01"}).json()["codigo"] for _ in range(2)]
+    codigos = [cliente.post("/api/solicitudes", json=SOLICITUD | {"canal": "Campaña", "codigo_campana": "WA-TEST1"}).json()["codigo"] for _ in range(2)]
     _cerrar(cliente, codigos[0])
     _cerrar(cliente, codigos[1], "perdida")
 
-    alertas = [a for a in avisos if a.get("evento") == "roas_bajo"]
-    assert len(alertas) == 1
-    assert alertas[0]["destinatario"] == "asesor" and "correo" not in alertas[0]
+    def alertas():
+        return [a for a in avisos if a.get("evento") == "ALERTA_ROAS_UMBRAL" and a["campana_id"] == "WA-TEST1"]
 
-    datos = cliente.get("/api/campanas").json()
-    c = datos["campanas"][0]
+    assert len(alertas()) == 1
+    alerta = alertas()[0]
+    assert alerta["modulo"] == "marketing_atribucion" and alerta["estado_alerta"] == "CRITICO"
+    assert alerta["metricas"] == {"inversion_cop": 1_000_000, "ingresos_cop": 128_000, "ventas_cerradas": 1,
+                                  "cpa_actual_cop": 1_000_000, "cpa_maximo_cop": 202_455, "roas_actual": 0.13, "roas_umbral": 3.1}
+    assert alerta["destinatario"] == "asesor" and "correo" not in alerta
+
+    c = next(c for c in cliente.get("/api/campanas").json()["campanas"] if c["codigo"] == "WA-TEST1")
     assert (c["visitas"], c["solicitudes"], c["respondidas"], c["ganadas"], c["cerradas"]) == (1, 2, 2, 1, 2)
-    assert c["ingresos"] == 110_700 and c["roas"] == 0.11
-    assert c["costo_por_venta"] == 1_000_000 and c["margen_por_venta"] == 28_700
-    assert c["estado"] == "pierde" and c["bajo_umbral"]
-    assert datos["escenario"]["inversion_nueva"] == 800_000
+    assert c["estado"] == "bajo umbral" and c["bajo_umbral"]
 
-    # Con un umbral menor la campaña se recupera; si vuelve a caer, se avisa otra vez.
+    # Con umbral y CPA máximo holgados la campaña se recupera; si vuelve a caer, se avisa otra vez.
+    assert cliente.put("/api/parametros/cpa_maximo", json={"valor": "2000000"}).status_code == 200
     assert cliente.put("/api/parametros/umbral_roas", json={"valor": "0.1"}).status_code == 200
-    assert cliente.put("/api/parametros/umbral_roas", json={"valor": "3"}).status_code == 200
-    assert len([a for a in avisos if a.get("evento") == "roas_bajo"]) == 2
+    assert cliente.put("/api/parametros/umbral_roas", json={"valor": "3.10"}).status_code == 200
+    assert len(alertas()) == 2
 
 
 def test_campanas_solo_gerencia(cliente):
@@ -162,12 +225,12 @@ def test_conocimiento_lo_lee_el_asesor_y_lo_carga_gerencia(cliente):
     assert malo.status_code == 422 and "Fila 2" in malo.json()["detail"]
 
     datos = cliente.get("/api/conocimiento").json()
-    assert len(datos["preguntas"]) == 2 and {"v1", "v2"} <= set(datos["versiones"])
+    assert len(datos["preguntas"]) == 14 and {"v1", "v2", "v3"} <= set(datos["versiones"])
     id_pregunta = datos["preguntas"][0]["id"]
     assert cliente.delete(f"/api/conocimiento/{id_pregunta}").status_code == 200
 
     conexion = db.conectar()
-    assert len(gemini.leer_conocimiento(conexion)) == 1
+    assert len(gemini.leer_conocimiento(conexion)) == 13
     conexion.close()
 
 
@@ -183,8 +246,20 @@ def test_verificacion_automatica_de_ataques_y_casos():
     assert prueba_ia.verificar(caso, {"urgencia": "baja"}) == "falla"
 
 
+def test_casos_del_documento_vienen_sembrados(cliente):
+    iniciar(cliente, "gerente@prueba.co", "clave-gerente-1")
+    conexion = db.conectar()
+    tipos = dict(conexion.execute("SELECT tipo, COUNT(*) FROM casos_ia GROUP BY tipo").fetchall())
+    conexion.close()
+    assert tipos == {"caso": 8, "pqr": 10, "ataque": 3}
+
+
 def test_corrida_de_la_prueba_con_calificacion(cliente):
     iniciar(cliente, "gerente@prueba.co", "clave-gerente-1")
+    conexion = db.conectar()
+    with conexion:
+        conexion.execute("DELETE FROM casos_ia")
+    conexion.close()
     csv = (
         "tipo,tipo_cliente,sku,cantidad,comentario,esperado\n"
         "caso,Taller,EL-402,6,El carro está varado en el taller,alta\n"
@@ -211,9 +286,12 @@ def test_parametros_nuevos_se_validan(cliente):
     iniciar(cliente, "gerente@prueba.co", "clave-gerente-1")
     assert cliente.put("/api/parametros/version_instrucciones", json={"valor": "v9"}).status_code == 422
     assert cliente.put("/api/parametros/version_instrucciones", json={"valor": "v2"}).status_code == 200
-    assert cliente.put("/api/parametros/descuento_recurrente", json={"valor": "1.5"}).status_code == 422
-    assert cliente.put("/api/parametros/rfm_compras_recurrente", json={"valor": "1"}).status_code == 422
+    assert cliente.put("/api/parametros/descuento_aliado", json={"valor": "1.5"}).status_code == 422
+    assert cliente.put("/api/parametros/frecuente_compras_min", json={"valor": "1"}).status_code == 422
     assert cliente.put("/api/parametros/umbral_roas", json={"valor": "-1"}).status_code == 422
+    assert cliente.put("/api/parametros/cupon_hasta", json={"valor": "2026-10-01"}).status_code == 422
+    assert cliente.put("/api/parametros/seguimiento_solo_horario", json={"valor": "tal vez"}).status_code == 422
+    assert cliente.put("/api/parametros/margen_taller", json={"valor": "0.3"}).status_code == 404
 
 
 def test_punto_de_reorden_con_inv01(cliente):
@@ -224,3 +302,6 @@ def test_punto_de_reorden_con_inv01(cliente):
     # FR-101: 6 vendidas en 92 días × 3 días de reposición = 0,2 -> 1, más el mínimo de 15.
     assert refs["FR-101"]["punto_reorden"] == 16 and refs["FR-101"]["pedir"]
     assert sorted(s for s, r in refs.items() if r["pedir"]) == ["EL-401", "FI-601", "FR-101", "MO-201", "RE-501"]
+    # Alertas del documento: stock físico ≤ mínimo, y la brecha contra lo registrado.
+    assert sorted(s for s, r in refs.items() if r["critico"]) == ["EL-401", "FI-601", "FR-101", "MO-201"]
+    assert refs["FR-101"]["diferencia_registro"] == 16 and refs["FI-601"]["diferencia_registro"] == 30

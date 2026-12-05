@@ -32,8 +32,8 @@ def test_con_existencias_responde_precio_y_vigencia(cliente):
     assert respuesta.status_code == 201, respuesta.text
     cuerpo = respuesta.json()
     assert cuerpo["estado"] == "respondida"
-    assert cuerpo["precio_unitario"] == 110700
-    assert cuerpo["total"] == 221400
+    assert cuerpo["precio_unitario"] == 128000 and cuerpo["regla_precio"] == "Precio de lista"
+    assert cuerpo["total"] == 256000
     assert cuerpo["vigencia_hasta"]
 
 
@@ -67,10 +67,10 @@ def test_clave_incorrecta(cliente):
 
 def test_solo_gerencia_cambia_margenes(cliente):
     iniciar(cliente, "asesora@prueba.co", "clave-asesora-1")
-    assert cliente.put("/api/parametros/margen_particular", json={"valor": "0.40"}).status_code == 403
+    assert cliente.put("/api/parametros/margen_minimo", json={"valor": "0.25"}).status_code == 403
     iniciar(cliente, "gerente@prueba.co", "clave-gerente-1")
-    assert cliente.put("/api/parametros/margen_particular", json={"valor": "0.40"}).status_code == 200
-    assert cliente.put("/api/parametros/margen_particular", json={"valor": "0.05"}).status_code == 422
+    assert cliente.put("/api/parametros/margen_minimo", json={"valor": "0.25"}).status_code == 200
+    assert cliente.put("/api/parametros/margen_minimo", json={"valor": "0.95"}).status_code == 422
 
 
 def test_consulta_parametrizada_resiste_inyeccion(cliente):
@@ -151,3 +151,11 @@ def test_cambiar_la_clave_en_la_variable_actualiza_al_usuario(cliente, monkeypat
         assert reiniciado.post("/api/sesion", json={"correo": "asesora@prueba.co", "clave": "clave-asesora-1"}).status_code == 401
         yo = iniciar(reiniciado, "asesora@prueba.co", "clave-nueva-asesora")
         assert yo["nombre"] == "Asesora Renombrada"
+
+
+def test_tablero_solo_con_sesion(cliente, monkeypatch):
+    assert cliente.get("/api/tablero").status_code == 401
+    iniciar(cliente, "asesora@prueba.co", "clave-asesora-1")
+    assert cliente.get("/api/tablero").json()["url"].startswith("https://script.google.com/macros/s/")
+    monkeypatch.setenv("TABLERO_URL", "http://inseguro.co")
+    assert cliente.get("/api/tablero").json()["url"] == ""

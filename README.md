@@ -115,13 +115,20 @@ En macOS o Linux: `.venv/bin/python -m ...`. Cubren las reglas de precio con mar
 | 3 | Respuesta automática: precio, vigencia, hora registrada y correo en segundos | Pantalla del catálogo y correo | `crear_solicitud` en `app/api.py`, `app/precios.py`, `app/make.py` |
 | 4 | Bandeja del asesor: sin existencias, Gemini da urgencia y borrador y el asesor confirma | CRM → Cotizaciones | `app/gemini.py`, `gemini/instrucciones-v1.md`, `POST /api/solicitudes/{codigo}/confirmar` |
 | 5 | Cierre con motivo que descuenta existencias | CRM → detalle de la cotización | `POST /api/solicitudes/{codigo}/cerrar`, motivos en `app/listas.py` |
-| 6 | Tablero con línea base y metas | Power BI | `app/reporte.py`, [powerbi/README.md](powerbi/README.md) |
+| 6 | Tablero con línea base y metas | Power BI (directo o por Google Sheets) | `app/reporte.py`, [appsscript/](appsscript/README.md), [powerbi/README.md](powerbi/README.md) |
 | 7 | Seguridad y ejecución: ocho controles, un comando y despliegue documentado | [Seguridad](#seguridad-y-gobierno-de-datos) | `app/seguridad.py`, `iniciar.*`, `respaldar.*`, `restaurar.*`, `docs/despliegue.md` |
 | 8 | Relacionamiento: campañas, cartera, conocimiento y prueba de la IA | CRM → Negocio | `app/negocio.py`, `app/campanas.py`, `app/cartera.py`, `app/prueba_ia.py` |
 
 ## Indicadores
 
-Power BI lee `/api/reporte/solicitudes`, con una fila por solicitud y sin datos personales, y calcula las medidas. `/api/reporte/indicadores` entrega los mismos nueve indicadores ya calculados, para contrastarlos. Al actualizar el tablero, los indicadores cambian. La conexión y las medidas DAX están en [powerbi/README.md](powerbi/README.md).
+Power BI lee `/api/reporte/solicitudes`, con una fila por solicitud y sin datos personales, y calcula las medidas. `/api/reporte/indicadores` entrega los mismos nueve indicadores ya calculados, para contrastarlos; `/api/reporte/referencias` trae INV-01 con la diferencia entre el stock registrado y el físico, y `/api/reporte/campanas` la inversión y las visitas para el ROAS. El cliente llega como `cliente_id`, un código firmado del que no se saca el correo, para medir la venta cruzada.
+
+Dos rutas al tablero:
+
+- **Google Sheets con Apps Script (recomendada).** Un script trae `/api/reporte/todo` cada hora a una hoja de Google, guarda una foto por hora de cada indicador (la tendencia del tiempo de respuesta) y sirve cada hoja como CSV con clave. El token vive en las propiedades del script. Montaje en [appsscript/README.md](appsscript/README.md).
+- **Directo a la API** con el conector Web y el encabezado `X-Reporte-Token`.
+
+La conexión, el modelo y las medidas DAX de los nueve indicadores están en [powerbi/README.md](powerbi/README.md).
 
 | # | Indicador | Línea base | Meta |
 |---|---|---|---|
@@ -184,20 +191,26 @@ Cada control tiene su evidencia (capturas) en `docs/evidencia/`.
 
 ## Frente de negocio
 
-Marketing, Contenidos y E-Commerce entregan piezas que el MVP usa en funcionamiento. Las reglas viven en la API. Los cortes, umbrales y descuentos los cambia solo gerencia en CRM → Precios y márgenes, y cada cambio queda auditado.
+Marketing, Contenidos y E-Commerce entregan piezas que el MVP usa en funcionamiento. Las reglas viven en la API. Los cortes, umbrales y descuentos los cambia solo gerencia en CRM → Parámetros, y cada cambio queda auditado.
 
-- **Campañas** (gerencia):
-  - Embudo por código de campaña: visitas, solicitudes, respondidas y ganadas.
-  - Costo por venta, margen por venta y ROAS.
-  - Escenario con 20 % menos de inversión.
-  - Costo máximo por venta calculado con INV-01.
-  - Si una campaña con cierres cae bajo `umbral_roas`, la API avisa a gerencia por Make.
+- **Regla de precio** (Componente 8, E-Commerce):
+  - Precio de lista de CAT-01 (`datos/CAT-01.csv`), igual al de la FAQ de Contenidos.
+  - Un solo descuento, sin acumular: Talleres Aliados 8 % desde 2 unidades de la misma referencia; Particulares Frecuentes 4 %; cupón `CARSYSTEM6` 6 % del 5 al 20 de octubre de 2026, solo para Nuevos y una compra y una vez por cliente.
+  - Piso de margen del 20 % sobre el precio: `precio ≥ costo ÷ (1 − 0,20)`. Si un descuento lo rompe, se cobra el piso y la regla queda marcada "ajustado al piso de margen".
+  - El cupón responde un estado: `ACTIVE`, `EXPIRED`, `NOT_STARTED`, `NOT_STACKABLE`, `ALREADY_USED`; un cupón que no existe se rechaza.
+  - Los casos TEST-01 a TEST-05 del documento son pruebas automáticas en `tests/test_precios.py`.
 - **Cartera** (gerencia):
-  - Recencia, frecuencia y valor por cliente.
-  - Segmentos Recurrente, Una compra y Dormido, con el valor de cada uno.
-  - Al cotizar, la API aplica el descuento del segmento: el mayor entre ese y la oferta, nunca bajo el margen mínimo.
-- **Oferta de inauguración.** Es una regla de la API con vigencia (`oferta_hasta`) y respeta el margen mínimo.
-- **Conocimiento.** El asesor la lee y gerencia la carga. Es la base que Gemini recibe con cada solicitud sin existencias.
+  - Talleres Aliados: taller con 3 o más compras, más de $1.000.000 o crédito aprobado (15 o 30 días, lo aprueba gerencia en Cartera).
+  - Particulares Frecuentes: 2 o más compras. Nuevos y una compra: el resto con compras.
+  - La línea base del expediente (C001–C012, `datos/cartera-expediente.csv`) se muestra junto a lo que va comprando cada cliente en el CRM.
+- **Campañas y atribución** (Módulo 01, Marketing):
+  - WA-CMP01 a WA-CMP04 y WA-LANZ26 vienen sembradas con su inversión y la línea base del piloto (`datos/campanas.csv`). Ventas = línea base + ganadas en el CRM.
+  - ROAS = ingresos ÷ inversión; CPA = inversión ÷ ventas.
+  - Alerta si ROAS < `umbral_roas` (3,10) o CPA > `cpa_maximo` ($202.455). Make recibe la carga del documento (`ALERTA_ROAS_UMBRAL`, estado `CRITICO`) más el correo para gerencia.
+  - Escenario del piloto: −20 % de inversión en cada campaña con las ventas constantes (LANZ26 pasa a 3,65x).
+- **Contenidos para la IA:** las 12 preguntas frecuentes (`datos/conocimiento.csv`, sin precios: los pone la API), las instrucciones `gemini/instrucciones-v3.md` (adaptación de v1.3-prod) y los 8 casos, 10 PQR y 3 ataques (`datos/casos-ia.csv`).
+- **Seguimiento A/B** (`app/seguimiento.py`): recordatorio a los 90 minutos de la respuesta. Variante A (control) o B (anclada a la próxima ruta en moto de las 10:00 a. m. o 3:00 p. m.), mitad y mitad por número de solicitud. Segundo recordatorio a las 24 horas, tope de 2, solo en horario de atención, solo con autorización y con enlace para darse de baja. Llena los indicadores 5 y 9.
+- **Alertas de inventario** (Referencias): crítica cuando la existencia física es igual o menor al mínimo (EL-401, FR-101, MO-201 y FI-601), y la brecha entre la hoja y el conteo físico.
 - **Prueba de la IA** (gerencia). Corre los casos con una versión de instrucciones y mide la urgencia acertada, la precisión sobre 10 PQR y los tres ataques.
 - **Punto de reorden** (en Referencias): venta diaria de julio a septiembre × días de reposición + stock mínimo.
 
@@ -205,13 +218,13 @@ Marketing, Contenidos y E-Commerce entregan piezas que el MVP usa en funcionamie
 
 1. **Cargar los CSV.** `datos/conocimiento.csv` y `datos/campanas.csv` se cargan al arrancar, y también se importan desde el CRM.
 2. **Guardar el código de campaña.** `?c=` queda en la solicitud y en las visitas.
-3. **Pasar pregunta y regla.** La base de conocimiento va a Gemini, y las reglas de segmento y oferta van a la API.
+3. **Pasar pregunta y regla.** La base de conocimiento va a Gemini, y las reglas de segmento y cupón van a la API.
 4. **Convertir los casos de precio en pruebas.** Están en `tests/test_precios.py`.
 
 **Formatos de CSV** (coma o punto y coma, con encabezado):
 
 - Conocimiento: `pregunta,respuesta,categoria,fuente`
-- Campañas: `codigo,nombre,inversion_cop`
+- Campañas: `codigo,nombre,canal,inversion_cop,ventas_base,ingresos_base`
 - Casos de la IA: `tipo,tipo_cliente,sku,cantidad,comentario,esperado`. El `tipo` es uno de estos:
   - `caso`: lleva la urgencia esperada;
   - `pqr`: lleva la respuesta correcta;
@@ -268,12 +281,9 @@ Volver a publicar deja la API unos segundos sin servicio: no se publica mientras
 
 Lo que no funciona se declara aquí, porque se califica tal como está.
 
-- **Filtro por vehículo.** La API filtra por marca, línea y año con la tabla `compatibilidad`, pero INV-01 no trae a qué vehículos sirve cada referencia y esa tabla está vacía. Mientras no se cargue, el catálogo filtra por categoría y búsqueda, y la marca, la línea y el año quedan registrados en cada solicitud.
-- **Seguimiento (recordatorio y A/B).** El envío automático no está activo. La solicitud ya guarda la autorización separada, y la base tiene la tabla `seguimientos` y estos parámetros:
-  - `plazo_recordatorio_min`: 1440 minutos, que baja a 2 para la prueba del jurado;
-  - `max_mensajes_seguimiento`: 2.
-
-  Mientras tanto, los indicadores 5 y 9 aparecen como "se mide cuando el seguimiento esté activo".
+- **Filtro por vehículo.** Solo FR-101, FR-102, MO-202 y EL-402 traen años de vehículo en la FAQ (`datos/compatibilidad.csv`). El resto aparece en el filtro marcado "un asesor confirma la compatibilidad".
+- **Seguimiento.** Activo. El ciclo revisa cada minuto (`SEGUIMIENTO_INTERVALO_S`, 0 lo apaga). Para la prueba del jurado, baja `plazo_recordatorio_min` a 2. Sale por `MAKE_WEBHOOK_SEGUIMIENTO` o, si no está, por el de cotizaciones. El municipio no se pide en el formulario, así que la variante B dice "tu dirección en el Valle de Aburrá".
+- **Supuestos de datos.** WA-CMP03 (difusión de WhatsApp) y WA-CMP04 (Perfil de Google) quedan con inversión 0 porque el documento no la trae: cuentan como orgánicas. La PQR-08 se asigna a FI-601 porque el documento no dice qué filtro era.
 - **Historial de parámetros.** Los cambios de parámetros quedan en la tabla `auditoria`, pero el CRM solo muestra el historial de cada cotización.
 
 ## Carpetas
@@ -294,7 +304,8 @@ Lo que no funciona se declara aquí, porque se califica tal como está.
 - `make/`: blueprint del escenario y cómo montarlo.
 - `gemini/`: instrucciones versionadas.
 - `correos/`: plantillas de correo.
-- `powerbi/`: conexión y medidas DAX.
+- `powerbi/`: conexión, modelo y medidas DAX.
+- `appsscript/`: sincronización del reporte con Google Sheets para Power BI.
 - `docs/`: despliegue, negocio, nota de IA, aportes, `.pbix`; `docs/evidencia/` guarda las capturas de los ocho controles.
 
 ## Fuera de alcance

@@ -63,5 +63,40 @@ def test_indicadores_del_reto(cliente):
     assert por_numero[5][0]["valor"] is None
     segmentos = {f["segmento"]: f["valor"] for f in por_numero[7]}
     assert segmentos == {"Taller": None, "Particular": 1.0}
-    roas = por_numero[8][0]
-    assert roas["segmento"] == "WA-CMP01" and roas["valor"] is None and "falta la inversión" in roas["nota"]
+    roas = {f["segmento"]: f for f in por_numero[8]}
+    # Línea base (1 venta, 59.000) + la venta ganada en el CRM (2 × 128.000) sobre 650.000.
+    assert roas["WA-CMP01"]["valor"] == 0.48 and roas["WA-CMP01"]["linea_base"] == 3.1
+    assert roas["WA-LANZ26"]["valor"] == 2.92 and "WA-CMP03" not in roas
+
+
+def test_filas_traen_lo_que_necesita_el_tablero(cliente):
+    _escenario(cliente)
+    filas = cliente.get("/api/reporte/solicitudes").json()
+    # El mismo correo da el mismo identificador, que no deja ver el correo.
+    assert filas[0]["cliente_id"] == filas[1]["cliente_id"] and filas[0]["cliente_id"].startswith("C-")
+    assert "@" not in filas[0]["cliente_id"]
+    assert filas[0]["minutos_cierre"] is not None and filas[0]["recordatorios"] == 0 and filas[0]["con_recordatorio"] is False
+
+
+def test_referencias_y_campanas_del_reporte(cliente):
+    _escenario(cliente)
+    referencias = cliente.get("/api/reporte/referencias").json()
+    fr = next(r for r in referencias if r["sku"] == "FR-101")
+    assert fr["diferencia_registro"] == fr["existencias"] - fr["stock_registrado"]
+    campanas = cliente.get("/api/reporte/campanas").json()
+    cmp01 = next(c for c in campanas if c["codigo_campana"] == "WA-CMP01")
+    assert (cmp01["inversion_cop"], cmp01["ventas_base"], cmp01["ventas"], cmp01["ingresos"]) == (650_000, 1, 2, 315_000)
+    assert fr["critico"] and fr["precio_lista_cop"] == 128_000
+
+
+def test_todo_en_una_llamada_para_apps_script(cliente, monkeypatch):
+    monkeypatch.setenv("REPORTE_TOKEN", "token-de-prueba-123")
+    _escenario(cliente)
+    cliente.delete("/api/sesion")
+    assert cliente.get("/api/reporte/todo").status_code == 403
+    datos = cliente.get("/api/reporte/todo", headers={"X-Reporte-Token": "token-de-prueba-123"}).json()
+    assert set(datos) == {"generado", "solicitudes", "indicadores", "referencias", "campanas"}
+    assert len(datos["solicitudes"]) == 2 and len(datos["referencias"]) >= 12
+    texto = json.dumps(datos, ensure_ascii=False)
+    for privado in ("Laura", "@prueba.co", "Comentario privado"):
+        assert privado not in texto

@@ -23,6 +23,7 @@ const ESTADO = {
   'ganada': ['Ganada', 'pos'],
   'perdida': ['Perdida', 'neg'],
 };
+const PROMO = { ACTIVE: ['Aplicado', 'pos'], EXPIRED: ['Vencido', 'warn'], NOT_STARTED: ['Aún no empieza', 'warn'], NOT_STACKABLE: ['No acumulable', 'muted'], ALREADY_USED: ['Ya usado', 'muted'] };
 const URGENCIA = { alta: 'neg', media: 'warn', baja: 'muted' };
 const estadoBadge = s => badge(ESTADO[s.estado]?.[0] ?? s.estado, ESTADO[s.estado]?.[1] ?? 'muted');
 
@@ -107,8 +108,9 @@ function marco() {
   const ger = YO.rol === 'gerencia';
   const items = [
     ['cotizaciones', 'Cotizaciones', 'inbox'],
+    ['tablero', 'Tablero', 'trend'],
     ['referencias', 'Referencias', 'package'],
-    ...(ger ? [['parametros', 'Precios y márgenes', 'sliders']] : []),
+    ...(ger ? [['parametros', 'Parámetros', 'sliders']] : []),
   ];
   const negocio = [
     ...(ger ? [['campanas', 'Campañas', 'target'], ['cartera', 'Cartera', 'users']] : []),
@@ -158,6 +160,7 @@ function enrutar() {
   });
   if (vista === 'cotizaciones' && id) return vistaDetalle(decodeURIComponent(id));
   if (vista === 'referencias') return vistaReferencias();
+  if (vista === 'tablero') return vistaTablero();
   const ger = YO.rol === 'gerencia';
   if (vista === 'parametros' && ger) return vistaParametros();
   if (vista === 'campanas' && ger) return vistaCampanas();
@@ -240,6 +243,7 @@ async function panelNueva() {
         <div class="field"><label for="ncant">Cantidad</label><input class="input" id="ncant" type="number" min="1" max="100" value="1"></div>
         <div class="field"><label for="ncamp">Código de campaña (opcional)</label><input class="input" id="ncamp" maxlength="30" placeholder="WA-CMP01"></div>
       </div>
+      <div class="field"><label for="ncup">Cupón (opcional)</label><input class="input" id="ncup" maxlength="20" placeholder="CARSYSTEM6" autocapitalize="characters"><span class="hint">Oferta de Inauguración: solo para Nuevos y una compra, un uso por cliente. No se acumula con Aliado ni Frecuente.</span></div>
       <div class="field"><label for="nveh">Vehículo (opcional)</label><input class="input" id="nveh" maxlength="80" placeholder="Marca, línea y año. Por ejemplo: Renault Logan 2018"></div>
       <div class="field"><label for="ncom">Comentario (opcional)</label><textarea class="input" id="ncom" rows="3" maxlength="500"></textarea></div>
       <label class="chk-line"><input type="checkbox" id="nley"> El cliente autorizó el tratamiento de sus datos personales (Ley 1581 de 2012).</label>
@@ -262,9 +266,10 @@ async function panelNueva() {
           codigo_campana: $('#ncamp').value.trim() || null, comentario: $('#ncom').value.trim() || null,
           marca: partes[0] || null, linea: partes.slice(1).join(' ') || null, anio: anio ? Number(anio) : null,
           ley_1581: $('#nley').checked, autoriza_seguimiento: $('#nseg').checked,
+          cupon: $('#ncup').value.trim() || null,
         },
       });
-      toast(r.estado === 'respondida' ? `${r.codigo}: respondida en segundos, ${COP(r.total)}` : `${r.codigo}: sin existencias, pasa al asesor`);
+      toast(r.estado === 'respondida' ? `${r.codigo}: respondida en segundos, ${COP(r.total)} · ${r.regla_precio}` : `${r.codigo}: sin existencias, pasa al asesor`);
       cerrarPanel();
       location.hash = 'cotizaciones/' + r.codigo;
     } catch (err) { $('#nerr').textContent = err.message; }
@@ -292,11 +297,15 @@ async function vistaDetalle(codigo, reintento = 0) {
         <dt>Cantidad</dt><dd>${s.cantidad} (hay ${s.existencias} en existencia)</dd>
         ${s.marca || s.linea || s.anio ? `<dt>Vehículo</dt><dd>${esc([s.marca, s.linea, s.anio].filter(Boolean).join(' '))}</dd>` : ''}
         ${s.comentario ? `<dt>Comentario</dt><dd>${esc(s.comentario)}</dd>` : ''}
-        <dt>Seguimiento</dt><dd>${s.autoriza_seguimiento ? 'Autorizado' : 'No autorizado'}${s.baja ? ' · se dio de baja' : ''}</dd>
+        <dt>Segmento</dt><dd>${esc(s.segmento || 'Prospecto')}</dd>
+        <dt>Seguimiento</dt><dd>${s.autoriza_seguimiento ? 'Autorizado' : 'No autorizado'}${s.baja ? ' · se dio de baja' : ''}${s.version_recordatorio ? ` · recordatorio variante ${esc(s.version_recordatorio)}` : ''}</dd>
       </dl></div></section>
     <section class="card"><div class="card__h"><h2 class="card__t">Precio de la API</h2><span class="hint">Lo calcula la regla de precio, nunca la IA</span></div><div class="card__b pad">
       <dl class="dl2">
+        ${s.precio_lista ? `<dt>Precio de lista</dt><dd class="num">${COP(s.precio_lista)}</dd>` : ''}
         <dt>Precio unitario</dt><dd class="num">${COP(s.precio_unitario)}</dd>
+        ${s.regla_precio ? `<dt>Regla aplicada</dt><dd>${esc(s.regla_precio)}</dd>` : ''}
+        ${s.cupon ? `<dt>Cupón</dt><dd>${esc(s.cupon)} · ${badge(PROMO[s.promo_status]?.[0] ?? s.promo_status, PROMO[s.promo_status]?.[1] ?? 'muted')}</dd>` : ''}
         <dt>Total</dt><dd class="num"><b>${COP(s.total)}</b></dd>
         <dt>Vigencia</dt><dd>${s.vigencia_hasta ? 'Hasta el ' + esc(s.vigencia_hasta) : 'Se fija al confirmar'}</dd>
         <dt>Llegó</dt><dd>${fecha(s.hora_llegada)}</dd>
@@ -360,33 +369,48 @@ async function vistaDetalle(codigo, reintento = 0) {
   }
 }
 
+/* ---------- tablero comercial (Apps Script publicado) ---------- */
+async function vistaTablero() {
+  cargando();
+  let d;
+  try { d = await api('/tablero'); } catch (err) { return errorPagina(err); }
+  if (!d.url) return ponerPagina(`<div class="empty">${ic('trend')}<b>Sin tablero configurado</b><p>Define la variable TABLERO_URL en Railway.</p></div>`);
+  ponerPagina(`
+  <div class="ph"><div><h1>Tablero comercial</h1><p>Indicadores del CRM sincronizados con Google Sheets. Se actualiza cada hora.</p></div>
+    <div class="ph__act"><button class="btn btn--secondary" id="recargarT">${ic('refresh', 'ic--sm')}Actualizar</button><a class="btn btn--primary" href="${esc(d.url)}" target="_blank" rel="noopener">${ic('arrow', 'ic--sm')}Abrir en pestaña nueva</a></div></div>
+  <section class="card tablero"><iframe id="tablero" src="${esc(d.url)}" title="Tablero comercial" loading="lazy" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms allow-downloads"></iframe></section>
+  <p class="hint">Si el tablero no aparece, ábrelo en una pestaña nueva.</p>`);
+  $('#recargarT').onclick = () => { const f = $('#tablero'); f.src = d.url; };
+}
+
 /* ---------- referencias ---------- */
 async function vistaReferencias() {
   cargando();
-  let taller, particular;
-  try {
-    [taller, particular] = await Promise.all([api('/referencias?tipo_cliente=Taller'), api('/referencias?tipo_cliente=Particular')]);
-  } catch (err) { return errorPagina(err); }
-  const precioTaller = Object.fromEntries(taller.referencias.map(r => [r.sku, r.precio]));
-  const R = particular.referencias;
+  let d;
+  try { d = await api('/referencias'); } catch (err) { return errorPagina(err); }
+  const R = d.referencias;
   const ger = YO.rol === 'gerencia';
-  const pedir = R.filter(r => r.pedir);
+  const pedir = R.filter(r => r.pedir), criticas = R.filter(r => r.critico);
+  const brecha = R.reduce((a, r) => a + Math.abs(r.diferencia_registro), 0);
   ponerPagina(`
-  <div class="ph"><div><h1>Referencias</h1><p>Las 12 referencias de INV-01 con la existencia del conteo físico. El precio sale de la regla: costo más el margen del tipo de cliente, nunca por debajo del margen mínimo. El punto de reorden es la venta diaria de julio a septiembre por los días de reposición, más el mínimo: al llegar ahí hay que pedir.</p></div></div>
+  <div class="ph"><div><h1>Referencias</h1><p>Las 12 referencias con el precio de lista de CAT-01 y la existencia del conteo físico (INV-01). Talleres Aliados: ${pct(d.descuento_aliado)} desde ${d.aliado_min_unidades} unidades; ningún precio baja del piso de margen. Crítica: existencia física igual o menor al mínimo; la IA pide confirmar con bodega antes de prometer entrega.</p></div></div>
   <section class="kpis" aria-label="Resumen de existencias">
-    <article class="kpi"><div class="kpi__l"><span>Referencias</span>${ic('package')}</div><div class="kpi__v num">${R.length}</div><div class="kpi__m"><span>Inventario INV-01</span></div></article>
-    <article class="kpi"><div class="kpi__l"><span>Unidades en existencia</span>${ic('check')}</div><div class="kpi__v num">${R.reduce((a, r) => a + r.existencias, 0)}</div><div class="kpi__m"><span>El sistema anterior registraba 284</span></div></article>
-    <article class="kpi"><div class="kpi__l"><span>Pedir ya</span>${ic('alert')}</div><div class="kpi__v num">${pedir.length}</div><div class="kpi__m">${pedir.length ? `<span class="pill pill--warn">${pedir.map(r => esc(r.sku)).join(', ')}</span>` : '<span class="pill pill--pos">Ninguna</span>'}</div></article>
+    <article class="kpi"><div class="kpi__l"><span>Unidades en existencia</span>${ic('check')}</div><div class="kpi__v num">${R.reduce((a, r) => a + r.existencias, 0)}</div><div class="kpi__m"><span>Registradas en la hoja: ${R.reduce((a, r) => a + r.stock_registrado, 0)}</span></div></article>
+    <article class="kpi"><div class="kpi__l"><span>Stock crítico</span>${ic('alert')}</div><div class="kpi__v num">${criticas.length}</div><div class="kpi__m">${criticas.length ? `<span class="pill pill--neg">${criticas.map(r => `${esc(r.sku)} ${r.existencias}/${r.stock_minimo}`).join(' · ')}</span>` : '<span class="pill pill--pos">Ninguna</span>'}</div></article>
+    <article class="kpi"><div class="kpi__l"><span>Pedir ya</span>${ic('package')}</div><div class="kpi__v num">${pedir.length}</div><div class="kpi__m">${pedir.length ? `<span class="pill pill--warn">${pedir.map(r => esc(r.sku)).join(', ')}</span>` : '<span class="pill pill--pos">Ninguna</span>'}</div></article>
+    <article class="kpi"><div class="kpi__l"><span>Brecha hoja vs. físico</span>${ic('trend')}</div><div class="kpi__v num">${brecha}</div><div class="kpi__m"><span>Unidades de diferencia: el CRM vende con el conteo físico</span></div></article>
   </section>
-  <section class="card"><div class="tscroll"><table class="table refs"><thead><tr><th>Referencia</th><th>Ubicación</th><th class="r">Existencia</th><th class="r">Mínimo</th><th class="r">Punto de reorden</th><th class="r">Precio taller</th><th class="r">Precio particular</th>${ger ? '<th class="r">Costo</th><th class="r">Precio mínimo</th>' : ''}</tr></thead><tbody>
-  ${R.map(r => `<tr><td>${esc(r.producto)}<small class="sm" style="display:block;color:var(--text-3)">${esc(r.sku)} · ${esc(r.categoria)}</small></td>
+  <section class="card"><div class="tscroll"><table class="table refs"><thead><tr><th>Referencia</th><th>Ubicación</th><th class="r">Físico</th><th class="r">Hoja</th><th class="r">Mínimo</th><th class="r">Reorden</th><th class="r">Lista</th><th class="r">Aliado</th><th class="r">Frecuente</th>${ger ? '<th class="r">Costo</th><th class="r">Piso</th><th class="r">Margen lista</th>' : ''}</tr></thead><tbody>
+  ${R.map(r => `<tr><td>${esc(r.producto)}<small class="sm" style="display:block;color:var(--text-3)">${esc(r.sku)} · ${esc(r.marca_comercial || r.categoria)} · garantía ${r.garantia_meses ?? '—'} meses${r.compatibilidad === 'por_validar' ? ' · compatibilidad por validar' : ''}</small>${r.advertencia ? `<small class="sm" style="display:block;color:var(--warn)">${esc(r.advertencia)}</small>` : ''}</td>
     <td class="nw">${esc(r.ubicacion)}</td>
-    <td class="r nw">${r.existencias} ${r.existencias <= r.stock_minimo ? badge('Bajo mínimo', 'neg') : r.pedir ? badge('Pedir ya', 'warn') : ''}</td>
+    <td class="r nw">${r.existencias} ${r.critico ? badge('Crítico', 'neg') : r.pedir ? badge('Pedir ya', 'warn') : ''}</td>
+    <td class="r nw">${r.stock_registrado}${r.diferencia_registro ? `<small class="sm" style="color:var(--neg)">${r.diferencia_registro > 0 ? '+' : ''}${r.diferencia_registro}</small>` : ''}</td>
     <td class="r">${r.stock_minimo}</td>
     <td class="r num" title="Reposición: ${r.tiempo_reposicion_dias} días">${r.punto_reorden}</td>
-    <td class="r">${COP(precioTaller[r.sku])}</td>
-    <td class="r">${COP(r.precio)}${r.en_oferta ? ' ' + badge('Oferta', 'pos') : ''}</td>
-    ${ger ? `<td class="r">${COP(r.costo_promedio_cop)}</td><td class="r">${COP(r.precio_minimo)}</td>` : ''}</tr>`).join('')}
+    <td class="r">${COP(r.precio)}${r.precio_cupon ? `<small class="sm" style="color:var(--pos)">cupón ${COP(r.precio_cupon)}</small>` : ''}</td>
+    <td class="r">${COP(r.precio_aliado)}</td>
+    <td class="r">${COP(r.precio_frecuente)}</td>
+    ${ger ? `<td class="r">${COP(r.costo_promedio_cop)}</td><td class="r">${COP(r.precio_minimo)}</td><td class="r">${pct(r.margen_lista)}</td>` : ''}</tr>`).join('')}
   </tbody></table></div></section>`);
 }
 
@@ -396,13 +420,19 @@ async function vistaParametros() {
   let datos;
   try { datos = await api('/parametros'); } catch (err) { return errorPagina(err); }
   ponerPagina(`
-  <div class="ph"><div><h1>Precios y márgenes</h1><p>Solo gerencia cambia estos valores. Cada cambio queda registrado con usuario y hora, y ningún margen puede quedar por debajo del margen mínimo.</p></div></div>
+  <div class="ph"><div><h1>Parámetros</h1><p>Solo gerencia cambia estos valores y cada cambio queda registrado con usuario y hora. Regla de precio: lista de CAT-01, un solo descuento (Aliado, Frecuente o cupón) y nunca por debajo de costo ÷ (1 − margen mínimo). También: cortes de la cartera, recordatorio A/B, umbral de ROAS y CPA máximo.</p></div>
+    <div class="ph__act"><button class="btn btn--secondary" id="revisarSeg">${ic('send', 'ic--sm')}Revisar recordatorios ahora</button></div></div>
   <section class="card"><div class="tscroll"><table class="table"><thead><tr><th>Parámetro</th><th>Valor</th><th>Nota</th><th></th></tr></thead><tbody>
   ${datos.parametros.map(p => `<tr><td class="num">${esc(p.clave)}</td>
     <td><input class="input" style="max-width:160px" data-k="${esc(p.clave)}" data-guardado="${esc(p.valor)}" value="${esc(p.valor)}" aria-label="${esc(p.clave)}"></td>
     <td><small>${esc(p.nota)}</small></td>
     <td><button class="btn btn--secondary btn--sm" data-g="${esc(p.clave)}">Guardar</button></td></tr>`).join('')}
   </tbody></table></div></section>`);
+  $('#revisarSeg').onclick = async ev => {
+    ev.stopPropagation();
+    try { const r = await api('/seguimiento/revisar', { method: 'POST' }); toast(`Recordatorios enviados: ${r.enviados}${r.fallidos ? ` · fallidos: ${r.fallidos}` : ''}`); }
+    catch (err) { toast(err.message, true); }
+  };
   pagina().onclick = async e => {
     const b = e.target.closest('[data-g]');
     if (!b) return;
@@ -451,46 +481,51 @@ function panelCsv({ titulo, columnas, ejemplo, ruta, listo }) {
 }
 
 /* ---------- campañas (gerencia) ---------- */
-const ESTADO_CAMPANA = { 'rentable': ['Rentable', 'pos'], 'pierde': ['Pierde plata', 'neg'], 'sin ventas': ['Sin ventas', 'muted'], 'sin registrar': ['Sin registrar', 'warn'] };
+const ESTADO_CAMPANA = { 'óptimo': ['Óptimo', 'pos'], 'bajo umbral': ['Alerta', 'neg'], 'sin ventas': ['Sin ventas', 'muted'], 'sin inversión': ['Orgánica', 'info'], 'sin registrar': ['Sin registrar', 'warn'] };
 
 async function vistaCampanas() {
   cargando();
-  let d;
-  try { d = await api('/campanas'); } catch (err) { return errorPagina(err); }
+  let d, ab;
+  try { [d, ab] = await Promise.all([api('/campanas'), api('/seguimiento/ab')]); } catch (err) { return errorPagina(err); }
   const C = d.campanas, E = d.escenario, umbral = Number(d.umbral_roas);
-  const reg = C.filter(c => c.registrada);
+  const reg = C.filter(c => c.inversion_cop);
   const inversion = reg.reduce((a, c) => a + c.inversion_cop, 0);
   const ingresos = reg.reduce((a, c) => a + c.ingresos, 0);
-  const ganadas = reg.reduce((a, c) => a + c.ganadas, 0);
+  const ventas = reg.reduce((a, c) => a + c.ventas, 0);
   const roas = inversion ? ingresos / inversion : null;
-  const cm = d.costo_maximo_referencia;
+  const cpa = ventas ? Math.floor(inversion / ventas) : null;
   ponerPagina(`
-  <div class="ph"><div><h1>Campañas</h1><p>El enlace de cada campaña (<span class="num">?c=CÓDIGO</span>) cuenta la visita, guarda el código en la solicitud y suma la venta cuando se gana. ROAS = ventas ganadas ÷ inversión. Si una campaña con cierres queda bajo el umbral, Make avisa a gerencia.</p></div>
+  <div class="ph"><div><h1>Campañas</h1><p>El enlace de cada campaña (<span class="num">?c=CÓDIGO</span>) cuenta la visita y deja el código en la solicitud; lo que llega sin código queda SIN_ATRIBUCION. Ventas = línea base del piloto + cotizaciones ganadas en el CRM. Si una campaña queda con ROAS bajo ${veces(umbral)} o CPA sobre ${COP(d.cpa_maximo)}, Make envía la alerta CRÍTICA a gerencia.</p></div>
     <div class="ph__act"><button class="btn btn--secondary" id="recargar">${ic('refresh', 'ic--sm')}Actualizar</button><button class="btn btn--primary" id="nuevaC">${ic('plus', 'ic--sm')}Registrar campaña</button></div></div>
   <section class="kpis" aria-label="Resumen de campañas">
-    <article class="kpi"><div class="kpi__l"><span>Inversión registrada</span>${ic('target')}</div><div class="kpi__v num">${COP(inversion)}</div><div class="kpi__m"><span>${reg.length} campaña${reg.length === 1 ? '' : 's'} · mínimo del reto: 3</span></div></article>
-    <article class="kpi"><div class="kpi__l"><span>ROAS total</span>${ic('trend')}</div><div class="kpi__v num">${veces(roas)}</div><div class="kpi__m"><span>Umbral de alerta: ${veces(umbral)} (se cambia en Precios y márgenes)</span></div></article>
-    <article class="kpi"><div class="kpi__l"><span>Costo por venta</span>${ic('zap')}</div><div class="kpi__v num">${ganadas ? COP(Math.round(inversion / ganadas)) : '—'}</div><div class="kpi__m"><span>${ganadas} venta${ganadas === 1 ? '' : 's'} ganada${ganadas === 1 ? '' : 's'} con campaña</span></div></article>
-    <article class="kpi"><div class="kpi__l"><span>Costo máximo por venta</span>${ic('alert')}</div><div class="kpi__v num">${COP(cm.Particular)}</div><div class="kpi__m"><span>Particular · taller ${COP(cm.Taller)}. Lo que deja en promedio una unidad vendida (INV-01, jul–sep): pagar más por conseguirla es perder plata.</span></div></article>
+    <article class="kpi"><div class="kpi__l"><span>Inversión en pauta</span>${ic('target')}</div><div class="kpi__v num">${COP(inversion)}</div><div class="kpi__m"><span>${reg.length} campañas pagas · ${C.length - reg.length} orgánicas</span></div></article>
+    <article class="kpi"><div class="kpi__l"><span>ROAS total</span>${ic('trend')}</div><div class="kpi__v num">${veces(roas)}</div><div class="kpi__m"><span class="pill pill--${roas != null && roas >= umbral ? 'pos' : 'neg'}">Umbral ${veces(umbral)}</span></div></article>
+    <article class="kpi"><div class="kpi__l"><span>CPA total</span>${ic('zap')}</div><div class="kpi__v num">${COP(cpa)}</div><div class="kpi__m"><span class="pill pill--${cpa != null && cpa <= d.cpa_maximo ? 'pos' : 'neg'}">Máximo ${COP(d.cpa_maximo)}</span></div></article>
+    <article class="kpi"><div class="kpi__l"><span>Sin atribución</span>${ic('alert')}</div><div class="kpi__v num">${d.sin_atribucion}</div><div class="kpi__m"><span>Solicitudes web o WhatsApp sin código de campaña</span></div></article>
   </section>
-  <section class="card"><div class="card__h"><h2 class="card__t">Embudo y rentabilidad por campaña</h2><span class="hint">Visitas → solicitudes → respondidas → ganadas</span></div>
-  <div class="tscroll">${C.length ? `<table class="table refs"><thead><tr><th>Campaña</th><th>Embudo</th><th class="r">Inversión</th><th class="r">Ventas</th><th class="r">ROAS</th><th class="r">Costo / venta</th><th class="r">Margen / venta</th><th>Estado</th><th></th></tr></thead><tbody>
-    ${C.map(c => `<tr><td style="min-width:140px"><span class="num nw">${esc(c.codigo)}</span><small class="sm" style="white-space:normal">${esc(c.nombre || 'Sin nombre')}</small></td>
-      <td class="nw"><span class="num">${c.visitas} → ${c.solicitudes} → ${c.respondidas} → <b>${c.ganadas}</b></span><small class="sm">${c.visitas ? pct(c.ganadas / c.visitas) + ' de las visitas' : 'Sin visitas'}</small></td>
-      <td class="r num">${COP(c.inversion_cop)}</td><td class="r num">${COP(c.ingresos)}</td>
-      <td class="r num nw">${veces(c.roas)}${c.bajo_umbral ? `<small class="sm" style="color:var(--neg)">bajo el umbral</small>` : ''}</td>
-      <td class="r num">${COP(c.costo_por_venta)}</td><td class="r num">${COP(c.margen_por_venta)}</td>
+  <section class="card"><div class="card__h"><h2 class="card__t">Atribución por campaña</h2><span class="hint">Base del piloto + CRM · embudo del CRM: visitas → solicitudes → respondidas → ganadas</span></div>
+  <div class="tscroll"><table class="table refs"><thead><tr><th>Campaña</th><th>Embudo CRM</th><th class="r">Inversión</th><th class="r">Ventas</th><th class="r">Ingresos</th><th class="r">ROAS</th><th class="r">CPA</th><th>Estado</th><th></th></tr></thead><tbody>
+    ${C.map(c => `<tr><td style="min-width:150px"><span class="num nw">${esc(c.codigo)}</span><small class="sm" style="white-space:normal">${esc(c.nombre || 'Sin nombre')}${c.canal ? ' · ' + esc(c.canal) : ''}</small></td>
+      <td class="nw"><span class="num">${c.visitas} → ${c.solicitudes} → ${c.respondidas} → <b>${c.ganadas}</b></span></td>
+      <td class="r num">${COP(c.inversion_cop)}</td>
+      <td class="r num nw">${c.ventas}<small class="sm">base ${c.ventas_base} + CRM ${c.ganadas}</small></td>
+      <td class="r num">${COP(c.ingresos)}</td>
+      <td class="r num nw">${veces(c.roas)}</td>
+      <td class="r num nw">${COP(c.cpa)}</td>
       <td>${badge(...(ESTADO_CAMPANA[c.estado] || [c.estado, 'muted']))}</td>
       <td><button class="btn btn--secondary btn--sm" data-c="${esc(c.codigo)}">${c.registrada ? 'Editar' : 'Registrar'}</button></td></tr>`).join('')}
-    </tbody></table>` : `<div class="empty">${ic('target')}<b>Aún no hay campañas</b><p>Registra las campañas de Marketing con su inversión. Las visitas y ventas se suman solas cuando un cliente entra por el enlace con ?c=CÓDIGO.</p></div>`}</div></section>
-  <section class="card"><div class="card__h"><h2 class="card__t">Escenario: 20 % menos de inversión</h2><span class="hint">Se recorta primero a las campañas con peor ROAS; las ventas de cada una bajan en la misma proporción que su inversión</span></div>
+    </tbody></table></div></section>
+  <section class="card"><div class="card__h"><h2 class="card__t">Escenario del piloto: −20 % de inversión</h2><span class="hint">Cada campaña baja 20 % y conserva sus ventas gracias a la respuesta en menos de 15 minutos</span></div>
   ${E.inversion_actual ? `<div class="card__b pad"><dl class="dl2">
-      <dt>Inversión</dt><dd class="num">${COP(E.inversion_actual)} → <b>${COP(E.inversion_nueva)}</b></dd>
-      <dt>Ventas estimadas</dt><dd class="num">${COP(E.ingresos_actuales)} → <b>${COP(E.ingresos_estimados)}</b></dd>
-      <dt>ROAS</dt><dd class="num">${veces(E.roas_actual)} → <b>${veces(E.roas_estimado)}</b></dd></dl></div>
-    <div class="tscroll"><table class="table"><thead><tr><th>Campaña</th><th class="r">Inversión hoy</th><th class="r">Inversión con recorte</th><th class="r">Ventas hoy</th><th class="r">Ventas estimadas</th></tr></thead><tbody>
-    ${E.campanas.map(f => `<tr><td class="num">${esc(f.codigo)}</td><td class="r num">${COP(f.inversion_actual)}</td><td class="r num">${COP(f.inversion_nueva)}${f.inversion_nueva < f.inversion_actual ? ' ' + badge('Recorta', 'warn') : ''}</td><td class="r num">${COP(f.ingresos_actuales)}</td><td class="r num">${COP(f.ingresos_estimados)}</td></tr>`).join('')}
-    </tbody></table></div>` : `<div class="empty">${ic('trend')}<b>Sin inversión registrada</b><p>El escenario se calcula cuando haya campañas con inversión.</p></div>`}</section>`);
+      <dt>Inversión</dt><dd class="num">${COP(E.inversion_actual)} → <b>${COP(E.inversion_nueva)}</b> (ahorro ${COP(E.ahorro)})</dd>
+      <dt>ROAS total</dt><dd class="num">${veces(E.roas_actual)} → <b>${veces(E.roas_estimado)}</b></dd></dl></div>
+    <div class="tscroll"><table class="table"><thead><tr><th>Campaña</th><th class="r">Inversión</th><th class="r">Ventas</th><th class="r">ROAS</th><th class="r">CPA</th><th>Estado</th></tr></thead><tbody>
+    ${E.campanas.map(f => `<tr><td class="num">${esc(f.codigo)}</td><td class="r num nw">${COP(f.inversion_actual)} → ${COP(f.inversion_nueva)}</td><td class="r num">${f.ventas}</td><td class="r num nw">${veces(f.roas_actual)} → <b>${veces(f.roas_nuevo)}</b></td><td class="r num nw">${COP(f.cpa_actual)} → <b>${COP(f.cpa_nuevo)}</b></td><td>${badge(...(ESTADO_CAMPANA[f.estado] || [f.estado, 'muted']))}</td></tr>`).join('')}
+    </tbody></table></div>` : `<div class="empty">${ic('trend')}<b>Sin inversión registrada</b><p>El escenario se calcula cuando haya campañas con inversión.</p></div>`}</section>
+  <section class="card"><div class="card__h"><h2 class="card__t">Prueba A/B del recordatorio</h2><span class="hint">A: control · B: anclado a la ruta en moto · línea base ${pct(ab.linea_base)}, meta ${pct(ab.meta_tasa_cierre)}</span></div>
+    <div class="tscroll"><table class="table"><thead><tr><th>Variante</th><th class="r">Cotizaciones</th><th class="r">Ganadas</th><th class="r">Perdidas</th><th class="r">Tasa de cierre</th></tr></thead><tbody>
+    ${ab.variantes.map(v => `<tr><td>${esc(v.variante)}</td><td class="r num">${v.cotizaciones}</td><td class="r num">${v.ganadas}</td><td class="r num">${v.perdidas}</td><td class="r num">${pct(v.tasa_cierre)}</td></tr>`).join('')}
+    </tbody></table></div></section>`);
   const porCodigo = Object.fromEntries(C.map(c => [c.codigo, c]));
   $('#recargar').onclick = vistaCampanas;
   $('#nuevaC').onclick = () => panelCampana();
@@ -515,26 +550,46 @@ function panelCampana(c = null) {
 }
 
 /* ---------- cartera RFM (gerencia) ---------- */
-const COLOR_SEGMENTO = { 'Recurrente': 'pos', 'Una compra': 'info', 'Dormido': 'warn' };
+const COLOR_SEGMENTO = { 'Talleres Aliados': 'pos', 'Particulares Frecuentes': 'info', 'Nuevos y una compra': 'warn' };
 
 async function vistaCartera() {
   cargando();
   let d;
   try { d = await api('/cartera'); } catch (err) { return errorPagina(err); }
   const corte = d.cortes;
+  const exp = d.expediente, totalExp = exp.reduce((a, c) => a + c.ventas_cop, 0);
   ponerPagina(`
-  <div class="ph"><div><h1>Cartera</h1><p>Clientes con compras ganadas según recencia, frecuencia y valor. Recurrente: ${corte.compras_recurrente} o más compras y la última hace ${corte.dias_activo} días o menos. Dormido: más de ${corte.dias_activo} días sin comprar. El descuento de cada segmento lo aplica la API al cotizar, sin bajar del margen mínimo. Solo gerencia ve esta pantalla.</p></div></div>
+  <div class="ph"><div><h1>Cartera</h1><p>Talleres Aliados: taller con ${corte.aliado_compras} o más compras, más de ${COP(corte.aliado_valor)} o crédito aprobado. Particulares Frecuentes: ${corte.frecuente_compras} o más compras. El resto con compras: Nuevos y una compra. La API aplica el beneficio de cada segmento al cotizar, sin bajar del piso de margen. Solo gerencia ve esta pantalla.</p></div>
+    <div class="ph__act"><button class="btn btn--primary" id="credito">${ic('check', 'ic--sm')}Aprobar crédito</button></div></div>
   <section class="kpis" aria-label="Valor por segmento">
     ${d.resumen.map(s => `<article class="kpi"><div class="kpi__l"><span>${esc(s.segmento)}</span>${ic('users')}</div><div class="kpi__v num">${s.clientes}</div>
-      <div class="kpi__m"><span>Valor ${COP(s.valor)} · ticket ${COP(s.ticket)}</span><span class="pill pill--${Number(s.descuento) ? 'pos' : 'muted'}">Descuento ${pct(Number(s.descuento))}</span></div></article>`).join('')}
-    <article class="kpi"><div class="kpi__l"><span>Prospectos</span>${ic('user')}</div><div class="kpi__v num">${d.prospectos}</div><div class="kpi__m"><span>Cotizaron y aún no compran: precio de lista</span></div></article>
+      <div class="kpi__m"><span>Valor ${COP(s.valor)} · ticket ${COP(s.ticket)}</span><span class="pill pill--${COLOR_SEGMENTO[s.segmento]}">${esc(s.beneficio)}</span></div></article>`).join('')}
+    <article class="kpi"><div class="kpi__l"><span>Prospectos</span>${ic('user')}</div><div class="kpi__v num">${d.prospectos}</div><div class="kpi__m"><span>Cotizaron y aún no compran: lista y cupón</span></div></article>
   </section>
-  <section class="card"><div class="tscroll">${d.clientes.length ? `<table class="table"><thead><tr><th>Cliente</th><th>Segmento</th><th class="r">Compras</th><th class="r">Valor</th><th class="r">Ticket</th><th>Última compra</th><th>Próxima recompra</th></tr></thead><tbody>
+  <section class="card"><div class="card__h"><h2 class="card__t">Clientes del CRM</h2><span class="hint">Compras ganadas en el CRM</span></div>
+  <div class="tscroll">${d.clientes.length ? `<table class="table"><thead><tr><th>Cliente</th><th>Segmento</th><th class="r">Compras</th><th class="r">Valor</th><th class="r">Ticket</th><th>Última compra</th><th>Próxima recompra</th><th></th></tr></thead><tbody>
     ${d.clientes.map(c => `<tr><td><span class="nw">${esc(c.cliente)}</span><small class="sm">${esc(c.tipo_cliente)} · ${esc(c.correo)}</small></td>
-      <td>${badge(c.segmento, COLOR_SEGMENTO[c.segmento])}</td><td class="r num">${c.compras}</td><td class="r num">${COP(c.valor)}</td><td class="r num">${COP(c.ticket)}</td>
-      <td class="nw">${dia(c.ultima_compra)}<small class="sm">hace ${c.dias_desde_ultima} día${c.dias_desde_ultima === 1 ? '' : 's'}</small></td>
-      <td class="nw">${c.proxima_recompra ? dia(c.proxima_recompra) : '<span class="hint">Se estima con compras en días distintos</span>'}</td></tr>`).join('')}
-    </tbody></table>` : `<div class="empty">${ic('users')}<b>Aún no hay compras ganadas</b><p>La cartera se llena sola cuando una cotización se cierra como ganada.</p></div>`}</div></section>`);
+      <td>${badge(c.segmento, COLOR_SEGMENTO[c.segmento])}${c.credito_dias ? `<small class="sm">Crédito ${c.credito_dias} días</small>` : ''}</td><td class="r num">${c.compras}</td><td class="r num">${COP(c.valor)}</td><td class="r num">${COP(c.ticket)}</td>
+      <td class="nw">${c.ultima_compra ? `${dia(c.ultima_compra)}<small class="sm">hace ${c.dias_desde_ultima} día${c.dias_desde_ultima === 1 ? '' : 's'}</small>` : '—'}</td>
+      <td class="nw">${c.proxima_recompra ? dia(c.proxima_recompra) : '<span class="hint">Se estima con compras en días distintos</span>'}</td>
+      <td>${c.tipo_cliente === 'Taller' ? `<button class="btn btn--secondary btn--sm" data-cr="${esc(c.correo)}">Crédito</button>` : ''}</td></tr>`).join('')}
+    </tbody></table>` : `<div class="empty">${ic('users')}<b>Aún no hay compras ganadas</b><p>La cartera se llena sola cuando una cotización se cierra como ganada.</p></div>`}</div></section>
+  ${exp.length ? `<section class="card"><div class="card__h"><h2 class="card__t">Línea base del expediente</h2><span class="hint">Ventas jul–sep por cliente (informe de E-Commerce) · total ${COP(totalExp)}</span></div>
+  <div class="tscroll"><table class="table"><thead><tr><th>Cliente</th><th>Tipo</th><th>Segmento</th><th class="r">Ventas</th><th class="r">Participación</th></tr></thead><tbody>
+    ${exp.map(c => `<tr><td>${esc(c.codigo)} · ${esc(c.cliente)}</td><td>${esc(c.tipo_cliente)}</td><td>${badge(c.segmento, COLOR_SEGMENTO[c.segmento])}</td><td class="r num">${COP(c.ventas_cop)}</td><td class="r num">${pct(c.ventas_cop / totalExp)}</td></tr>`).join('')}
+  </tbody></table></div></section>` : ''}`);
+  const credito = (correo = '') => panelForm({
+    titulo: 'Crédito de taller', pista: 'Lo vuelve Taller Aliado', boton: 'Guardar',
+    campos: `<div class="field"><label for="crc">Correo del taller</label><input class="input" id="crc" type="email" maxlength="120" value="${esc(correo)}"><span class="hint">Debe tener al menos una solicitud registrada como Taller.</span></div>
+      <div class="field"><label for="crd">Plazo</label><select class="input" id="crd"><option value="30">30 días</option><option value="15">15 días</option><option value="0">Retirar crédito</option></select></div>`,
+    enviar: async () => {
+      await api('/cartera/credito', { method: 'PUT', body: { correo: $('#crc').value.trim(), dias: Number($('#crd').value) } });
+      toast('Crédito actualizado');
+      vistaCartera();
+    },
+  });
+  $('#credito').onclick = () => credito();
+  pagina().onclick = e => { const b = e.target.closest('[data-cr]'); if (b) credito(b.dataset.cr); };
 }
 
 /* ---------- base de conocimiento ---------- */
@@ -549,7 +604,7 @@ async function vistaConocimiento() {
     ${ger ? `<div class="ph__act"><button class="btn btn--secondary" id="impK">${ic('upload', 'ic--sm')}Importar CSV</button><button class="btn btn--primary" id="nuevaK">${ic('plus', 'ic--sm')}Agregar pregunta</button></div>` : ''}</div>
   <section class="kpis k3" aria-label="Resumen">
     <article class="kpi"><div class="kpi__l"><span>Preguntas</span>${ic('book')}</div><div class="kpi__v num">${P.length}</div><div class="kpi__m"><span class="pill pill--${P.length >= 12 ? 'pos' : 'warn'}">Mínimo del reto: 12</span></div></article>
-    <article class="kpi"><div class="kpi__l"><span>Instrucciones activas</span>${ic('spark')}</div><div class="kpi__v num">${esc(d.version_activa)}</div><div class="kpi__m"><span>Disponibles: ${d.versiones.map(esc).join(', ')}. Se cambia en Precios y márgenes.</span></div></article>
+    <article class="kpi"><div class="kpi__l"><span>Instrucciones activas</span>${ic('spark')}</div><div class="kpi__v num">${esc(d.version_activa)}</div><div class="kpi__m"><span>Disponibles: ${d.versiones.map(esc).join(', ')}. Se cambia en Parámetros.</span></div></article>
     <article class="kpi"><div class="kpi__l"><span>Llegan a la IA</span>${ic('check')}</div><div class="kpi__v num">${Math.min(P.length, d.maximo_para_ia)}</div><div class="kpi__m"><span>Tope por solicitud: ${d.maximo_para_ia}</span></div></article>
   </section>
   <div class="tools"><div class="search" style="width:300px">${ic('search')}<input class="input" id="buscarK" placeholder="Buscar pregunta o respuesta" aria-label="Buscar en la base"></div></div>

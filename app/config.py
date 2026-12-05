@@ -67,3 +67,16 @@ def secreto_sesion() -> bytes:
 
 def ahora() -> datetime:
     return datetime.now(ZONA).replace(microsecond=0)
+
+
+# Tablero comercial (Google Apps Script publicado como aplicación web). Es público a propósito:
+# el CRM lo muestra dentro de la sección Tablero. Se cambia con la variable TABLERO_URL.
+TABLERO_URL_DEFECTO = (
+    "https://script.google.com/macros/s/"
+    "AKfycbx_gKNNlMKPVYNQHb4_zB9KhXiOdtvjaJ62gjC1eLx4QTvOTOfnf0MrBRQgl2Z8Ncrf-Q/exec"
+)
+
+
+def tablero_url() -> str:
+    url = valor("TABLERO_URL", TABLERO_URL_DEFECTO)
+    return url if url.startswith("https://") else ""
