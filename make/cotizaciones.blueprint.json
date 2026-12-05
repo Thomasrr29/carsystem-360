@@ -1,32 +1,75 @@
 {
   "name": "Carsystem 360 · Cotizaciones",
-  "metadata": {"version": 1, "instant": true},
+  "metadata": {
+    "version": 1,
+    "instant": true
+  },
   "flow": [
     {
       "id": 1,
       "module": "gateway:CustomWebHook",
       "version": 1,
-      "parameters": {"hook": "ELEGIR_WEBHOOK_AL_IMPORTAR", "maxResults": 1},
+      "parameters": {
+        "hook": "ELEGIR_WEBHOOK_AL_IMPORTAR",
+        "maxResults": 1
+      },
       "mapper": {},
-      "metadata": {"designer": {"x": 0, "y": 0}}
+      "metadata": {
+        "designer": {
+          "x": 0,
+          "y": 0
+        }
+      }
     },
     {
       "id": 2,
       "module": "builtin:BasicRouter",
       "version": 1,
       "mapper": null,
-      "metadata": {"designer": {"x": 300, "y": 0}},
+      "metadata": {
+        "designer": {
+          "x": 300,
+          "y": 0
+        }
+      },
       "routes": [
         {
           "flow": [
             {
               "id": 3,
-              "module": "email:ActionSendEmail",
-              "version": 7,
-              "filter": {"name": "Al cliente", "conditions": [[{"a": "{{1.destinatario}}", "o": "text:equal", "b": "cliente"}]]},
-              "parameters": {"account": "ELEGIR_CONEXION_SMTP_AL_IMPORTAR", "saveAfterSent": false},
-              "mapper": {"to": ["{{1.correo}}"], "subject": "{{1.asunto}}", "contentType": "html", "html": "{{1.html}}"},
-              "metadata": {"designer": {"x": 600, "y": -150}}
+              "module": "microsoft-email:createAndSendAMessage",
+              "version": 2,
+              "filter": {
+                "name": "Al cliente",
+                "conditions": [
+                  [
+                    {
+                      "a": "{{1.destinatario}}",
+                      "o": "text:equal",
+                      "b": "cliente"
+                    }
+                  ]
+                ]
+              },
+              "parameters": {
+                "__IMTCONN__": "ELEGIR_CONEXION_MICROSOFT_AL_IMPORTAR"
+              },
+              "mapper": {
+                "toRecipients": [
+                  {
+                    "address": "{{1.correo}}"
+                  }
+                ],
+                "subject": "{{1.asunto}}",
+                "contentType": "html",
+                "content": "{{1.html}}"
+              },
+              "metadata": {
+                "designer": {
+                  "x": 600,
+                  "y": -150
+                }
+              }
             }
           ]
         },
@@ -36,10 +79,30 @@
               "id": 4,
               "module": "email:ActionSendMeEmail",
               "version": 7,
-              "filter": {"name": "Al asesor", "conditions": [[{"a": "{{1.destinatario}}", "o": "text:equal", "b": "asesor"}]]},
+              "filter": {
+                "name": "Al asesor",
+                "conditions": [
+                  [
+                    {
+                      "a": "{{1.destinatario}}",
+                      "o": "text:equal",
+                      "b": "asesor"
+                    }
+                  ]
+                ]
+              },
               "parameters": {},
-              "mapper": {"to": "ELEGIR_MIEMBRO_DEL_EQUIPO_AL_IMPORTAR", "subject": "{{1.asunto}}", "html": "{{1.html}}"},
-              "metadata": {"designer": {"x": 600, "y": 150}}
+              "mapper": {
+                "to": "ELEGIR_MIEMBRO_DEL_EQUIPO_AL_IMPORTAR",
+                "subject": "{{1.asunto}}",
+                "html": "{{1.html}}"
+              },
+              "metadata": {
+                "designer": {
+                  "x": 600,
+                  "y": 150
+                }
+              }
             }
           ]
         }

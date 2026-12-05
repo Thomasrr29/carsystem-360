@@ -36,7 +36,7 @@ Volver a publicar con un volumen deja la API unos segundos sin servicio: no publ
 
 ## Correos (Make)
 
-La API arma cada correo con las plantillas de `correos/` y lo entrega a un webhook de Make, que solo lo envía: al cliente por SMTP o al asesor como miembro del equipo. Railway bloquea el correo saliente en sus planes de prueba y Hobby, por eso el envío sale por Make. Detalle y blueprint en `make/README.md`.
+La API arma cada correo con las plantillas de `correos/` y lo entrega a un webhook de Make, que solo lo envía: al cliente desde la cuenta Outlook del equipo o al asesor como miembro del equipo. Railway bloquea el correo saliente en sus planes de prueba y Hobby, por eso el envío sale por Make. Detalle y blueprint en `make/README.md`.
 
 ## Tablero (Power BI)
 
