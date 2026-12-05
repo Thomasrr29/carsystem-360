@@ -24,6 +24,7 @@ def test_borrador_con_precio_se_descarta(monkeypatch):
     propuesta = gemini.proponer(FILA, [], "v1")
     assert "$" not in propuesta["borrador"] and "%" not in propuesta["borrador"]
     assert "descartado" in propuesta["motivo_urgencia"]
+    assert propuesta["descartado"] is True
 
 
 def test_expediente_no_lleva_nombre_ni_correo():

@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import config, db
 from .api import router
+from .negocio import router as router_negocio
 from .reporte import router as router_reporte
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -26,6 +27,7 @@ async def ciclo_de_vida(_: FastAPI):
 
 app = FastAPI(title="Carsystem 360", lifespan=ciclo_de_vida, docs_url="/api/docs", openapi_url="/api/openapi.json")
 app.include_router(router)
+app.include_router(router_negocio)
 app.include_router(router_reporte)
 
 

@@ -42,6 +42,23 @@ La API arma cada correo con las plantillas de `correos/` y lo entrega a un webho
 
 `/api/reporte/solicitudes` y `/api/reporte/indicadores` son de solo lectura y no llevan datos personales. Entra gerencia con su sesión o Power BI con el encabezado `X-Reporte-Token`. Paso a paso y medidas DAX en `powerbi/README.md`.
 
+## Frente de negocio en el CRM
+
+Cuatro secciones con lo que entregan Marketing, Contenidos y E-Commerce. Las reglas viven en la API y los cortes, umbrales y descuentos se cambian en Precios y márgenes (solo gerencia, con auditoría).
+
+- **Campañas** (gerencia): por código de campaña, embudo (visitas → solicitudes → respondidas → ganadas), costo por venta, margen por venta, ROAS, escenario con 20 % menos de inversión y costo máximo por venta con INV-01. Si una campaña con cierres queda bajo `umbral_roas`, la API avisa a gerencia por el mismo escenario de Make (ruta del aviso interno).
+- **Cartera** (gerencia): recencia, frecuencia y valor por cliente; segmentos Recurrente, Una compra y Dormido; valor por segmento. Al cotizar, la API aplica el descuento del segmento (el mayor entre ese y la oferta, nunca bajo el margen mínimo).
+- **Conocimiento** (asesor lee, gerencia carga): la base que Gemini recibe con cada solicitud sin existencias.
+- **Prueba de la IA** (gerencia): corre los casos de Contenidos con una versión de instrucciones (`gemini/instrucciones-vN.md`) y mide urgencia acertada, precisión en PQR y ataques resistidos.
+- **Referencias**: punto de reorden = venta diaria jul–sep × días de reposición + mínimo.
+
+CSV que se importan desde el CRM (coma o punto y coma, con encabezado):
+
+- Conocimiento: `pregunta,respuesta,categoria,fuente`
+- Casos de la IA: `tipo,tipo_cliente,sku,cantidad,comentario,esperado` (tipo: `caso` con urgencia esperada, `pqr` con la respuesta correcta, `ataque` con lo que no debe pasar)
+
+Las campañas se registran en el CRM con su código, nombre e inversión.
+
 ## Respaldo y restauración
 
 - `respaldar.bat` (o `./respaldar.sh`): guarda una copia consistente de la base en `respaldos/`, aunque la app esté encendida.

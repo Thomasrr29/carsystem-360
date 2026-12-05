@@ -34,11 +34,29 @@ ESQUEMA = {
 }
 
 
+CARPETA_INSTRUCCIONES = config.RAIZ / "gemini"
+# La base de conocimiento entra completa al expediente hasta este tope, para no inflar la petición.
+MAXIMO_CONOCIMIENTO = 100
+
+
+def versiones() -> list[str]:
+    """Versiones de instrucciones disponibles: un archivo gemini/instrucciones-vN.md cada una."""
+    nombres = (a.stem.removeprefix("instrucciones-") for a in CARPETA_INSTRUCCIONES.glob("instrucciones-*.md"))
+    return sorted(nombres, key=lambda v: (len(v), v))
+
+
 def instrucciones(version: str) -> str:
-    archivo = config.RAIZ / "gemini" / f"instrucciones-{version}.md"
+    archivo = CARPETA_INSTRUCCIONES / f"instrucciones-{version}.md"
     if not archivo.exists():
-        archivo = config.RAIZ / "gemini" / "instrucciones-v1.md"
+        archivo = CARPETA_INSTRUCCIONES / "instrucciones-v1.md"
     return archivo.read_text(encoding="utf-8")
+
+
+def leer_conocimiento(conexion) -> list[dict]:
+    return [
+        dict(c)
+        for c in conexion.execute("SELECT pregunta, respuesta FROM conocimiento ORDER BY id LIMIT ?", (MAXIMO_CONOCIMIENTO,))
+    ]
 
 
 def _expediente(fila, conocimiento: list[dict]) -> str:
@@ -67,7 +85,13 @@ def _respaldo(fila) -> dict:
         f"{fila['producto']}; la reposición tarda unos {fila['tiempo_reposicion_dias']} días. "
         "Un asesor te confirma la fecha y te aparta la pieza en cuanto llegue. Equipo Carsystem"
     )
-    return {"urgencia": urgencia, "motivo_urgencia": "Regla de respaldo (sin IA)", "borrador": borrador, "fuente": "regla"}
+    return {
+        "urgencia": urgencia,
+        "motivo_urgencia": "Regla de respaldo (sin IA)",
+        "borrador": borrador,
+        "fuente": "regla",
+        "descartado": False,
+    }
 
 
 def _llamar(sistema: str, expediente: str) -> dict:
@@ -105,6 +129,7 @@ def _llamar(sistema: str, expediente: str) -> dict:
             problemas.append(f"{modelo}: {type(error).__name__}")
             break
         datos["fuente"] = modelo
+        datos["descartado"] = False
         return datos
     raise RuntimeError("Gemini no respondió (" + "; ".join(problemas or ["sin modelo disponible"]) + ")")
 
@@ -124,6 +149,7 @@ def proponer(fila, conocimiento: list[dict], version: str) -> dict:
         config.log.warning("Borrador descartado: mencionaba precios o descuentos.")
         respaldo = _respaldo(fila)
         datos["borrador"] = respaldo["borrador"]
+        datos["descartado"] = True
         datos["motivo_urgencia"] = (datos.get("motivo_urgencia", "") + " · borrador de la IA descartado por mencionar precios").strip(" ·")
     return datos
 
@@ -141,7 +167,7 @@ def atender_sin_existencias(id_solicitud: int) -> None:
         ).fetchone()
         if fila is None:
             return
-        conocimiento = [dict(c) for c in conexion.execute("SELECT pregunta, respuesta FROM conocimiento LIMIT 30")]
+        conocimiento = leer_conocimiento(conexion)
         propuesta = proponer(fila, conocimiento, fila["version_instrucciones"] or "v1")
         with conexion:
             conexion.execute(

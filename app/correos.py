@@ -83,3 +83,23 @@ def componer(fila, evento: str) -> dict:
     cuerpo = Template(plantilla).substitute(valores)
     asunto = re.search(r"<title>(.*?)</title>", cuerpo, re.S).group(1).strip()
     return {"destinatario": destinatario, "asunto": html.unescape(asunto), "html": cuerpo}
+
+
+def componer_alerta_roas(campana: dict) -> dict:
+    """Aviso interno a gerencia cuando una campaña queda por debajo del umbral de ROAS.
+
+    Solo lleva cifras de la campaña: ningún dato de clientes."""
+    valores = {
+        "codigo": _texto(campana["codigo"]),
+        "nombre": _texto(campana["nombre"] or campana["codigo"]),
+        "roas": _texto(campana["roas"]),
+        "umbral": _texto(campana["umbral"]),
+        "inversion": pesos(campana["inversion_cop"]),
+        "ingresos": pesos(campana["ingresos"]),
+        "ganadas": _texto(campana["ganadas"]),
+        "cerradas": _texto(campana["cerradas"]),
+        "enlace_crm": _texto(f"{url_publica()}/crm.html#campanas"),
+    }
+    cuerpo = Template((CARPETA / "alerta_roas.html").read_text(encoding="utf-8")).substitute(valores)
+    asunto = re.search(r"<title>(.*?)</title>", cuerpo, re.S).group(1).strip()
+    return {"destinatario": "asesor", "asunto": html.unescape(asunto), "html": cuerpo}

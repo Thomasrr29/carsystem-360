@@ -1,7 +1,10 @@
 """Regla de precio. La API es la única que calcula precios; la IA nunca los fija.
 
-precio = costo × (1 + margen del tipo de cliente) × (1 − descuento de oferta vigente),
+precio = costo × (1 + margen del tipo de cliente) × (1 − descuento),
 redondeado hacia arriba a centenas y nunca por debajo de costo × (1 + margen mínimo).
+
+El descuento es el mayor entre la oferta vigente de la referencia y el del segmento del
+cliente (cartera RFM): no se suman, para que dos reglas no se coman el margen entre las dos.
 Se calcula con Decimal para que el redondeo no dependa del punto flotante.
 """
 
@@ -44,9 +47,15 @@ def precio_minimo(costo: int, regla: Regla) -> int:
 
 
 def precio_unitario(
-    costo: int, tipo_cliente: str, regla: Regla, descuento_oferta: Decimal, hoy: date
+    costo: int,
+    tipo_cliente: str,
+    regla: Regla,
+    descuento_oferta: Decimal,
+    hoy: date,
+    descuento_segmento: Decimal = Decimal(0),
 ) -> int:
     margen = regla.margen_taller if tipo_cliente == "Taller" else regla.margen_particular
-    descuento = descuento_oferta if oferta_vigente(regla, hoy) else Decimal(0)
+    oferta = descuento_oferta if oferta_vigente(regla, hoy) else Decimal(0)
+    descuento = max(oferta, descuento_segmento)
     propuesto = redondear_arriba(Decimal(costo) * (1 + margen) * (1 - descuento))
     return max(propuesto, precio_minimo(costo, regla))

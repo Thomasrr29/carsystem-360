@@ -61,3 +61,15 @@ def avisar_solicitud(id_solicitud: int, evento: str, variable: str = "MAKE_WEBHO
             conexion.execute("UPDATE solicitudes SET aviso_make = ? WHERE id = ?", (f"{evento}:{estado}", id_solicitud))
     finally:
         conexion.close()
+
+
+def avisar_roas_bajo(campanas: list[dict], variable: str = "MAKE_WEBHOOK_COTIZACIONES") -> None:
+    """Alerta de Marketing por el mismo escenario: va por la ruta del aviso interno."""
+    for campana in campanas:
+        carga = correos.componer_alerta_roas(campana) | {
+            "evento": "roas_bajo",
+            "codigo_campana": campana["codigo"],
+            "roas": campana["roas"],
+            "umbral": campana["umbral"],
+        }
+        avisar(variable, carga)

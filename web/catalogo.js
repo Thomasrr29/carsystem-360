@@ -26,6 +26,19 @@ const CAMPANA = (() => {
   }
 })();
 
+/* Primer paso del embudo de la campaña: una visita por sesión, sin datos de quien visita. */
+(function contarVisita() {
+  if (!CAMPANA) return;
+  try {
+    if (sessionStorage.getItem('visita_contada') === CAMPANA) return;
+    sessionStorage.setItem('visita_contada', CAMPANA);
+  } catch { /* sin sessionStorage se cuenta igual */ }
+  fetch('/api/visitas', {
+    method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ codigo: CAMPANA }),
+  }).catch(() => {});
+})();
+
 let TIPO = 'Particular';
 let REFS = [];
 let CATEGORIA = '';

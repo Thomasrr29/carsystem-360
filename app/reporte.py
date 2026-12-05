@@ -41,7 +41,7 @@ def _filas(con: sqlite3.Connection) -> list[dict]:
         SELECT s.id, s.codigo, s.hora_llegada, s.hora_respuesta, s.hora_cierre, s.respuesta_automatica,
                s.canal, s.tipo_cliente, s.codigo_campana, s.sku, r.categoria, s.cantidad,
                s.precio_unitario, s.total, s.estado, s.resultado, s.motivo, s.urgencia,
-               s.version_recordatorio
+               s.version_recordatorio, s.segmento
         FROM solicitudes s JOIN referencias r ON r.sku = s.sku
         ORDER BY s.id"""
     filas = []
@@ -68,6 +68,7 @@ def _filas(con: sqlite3.Connection) -> list[dict]:
             "cerrada": f["resultado"] in ("ganada", "perdida"),
             "urgencia": f["urgencia"],
             "version_recordatorio": f["version_recordatorio"],
+            "segmento": f["segmento"],
         })
     return filas
 

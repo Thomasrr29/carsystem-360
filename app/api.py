@@ -12,7 +12,7 @@ from typing import Iterator
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import config, db, gemini, make, precios, seguridad
+from . import campanas, cartera, config, db, gemini, inventario, make, precios, seguridad
 from .listas import (
     CANALES,
     ESTADO_CONFIRMADA,
@@ -171,7 +171,16 @@ def listar_referencias(
             "en_oferta": precios.oferta_vigente(regla, hoy) and descuento > 0,
         }
         if usuario is not None:
-            item |= {"ubicacion": fila["ubicacion"], "stock_minimo": fila["stock_minimo"]}
+            reorden = inventario.punto_reorden(
+                fila["unidades_vendidas_jul_sep"], fila["tiempo_reposicion_dias"], fila["stock_minimo"]
+            )
+            item |= {
+                "ubicacion": fila["ubicacion"],
+                "stock_minimo": fila["stock_minimo"],
+                "punto_reorden": reorden,
+                "pedir": fila["existencias"] <= reorden,
+                "tiempo_reposicion_dias": fila["tiempo_reposicion_dias"],
+            }
         if es_gerencia:
             item |= {
                 "costo_promedio_cop": fila["costo_promedio_cop"],
@@ -255,8 +264,16 @@ def crear_solicitud(
 
     regla, parametros = _regla(con)
     llegada = config.ahora()
+    # Regla por segmento (cartera RFM): el cliente que ya compró recibe el descuento de su segmento.
+    cortes = cartera.Cortes.desde_parametros(parametros)
+    segmento = cartera.segmento_de(con, datos.correo, llegada.date(), cortes)
     precio = precios.precio_unitario(
-        referencia["costo_promedio_cop"], datos.tipo_cliente, regla, Decimal(referencia["oferta_descuento"]), llegada.date()
+        referencia["costo_promedio_cop"],
+        datos.tipo_cliente,
+        regla,
+        Decimal(referencia["oferta_descuento"]),
+        llegada.date(),
+        cortes.descuentos.get(segmento, Decimal(0)),
     )
     hay_existencias = referencia["existencias"] >= datos.cantidad
     vigencia = (llegada.date() + timedelta(days=int(parametros["vigencia_dias"]))).isoformat()
@@ -266,8 +283,8 @@ def crear_solicitud(
             """INSERT INTO solicitudes (hora_llegada, registrado_por, cliente, correo, tipo_cliente, canal,
                    codigo_campana, marca, linea, anio, sku, cantidad, comentario, ley_1581,
                    autoriza_seguimiento, estado, respuesta_automatica, precio_unitario, total,
-                   vigencia_hasta, hora_respuesta, version_instrucciones)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   vigencia_hasta, hora_respuesta, version_instrucciones, segmento)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 llegada.isoformat(),
                 registrado_por,
@@ -290,6 +307,7 @@ def crear_solicitud(
                 vigencia if hay_existencias else None,
                 config.ahora().isoformat() if hay_existencias else None,
                 parametros["version_instrucciones"],
+                segmento or "Prospecto",
             ),
         )
         id_solicitud = cursor.lastrowid
@@ -407,6 +425,7 @@ class Cierre(BaseModel):
 def cerrar_solicitud(
     codigo: str,
     datos: Cierre,
+    tareas: BackgroundTasks,
     con: sqlite3.Connection = Depends(conexion),
     usuario: dict = Depends(requiere_rol("asesor", "gerencia")),
 ):
@@ -444,7 +463,17 @@ def cerrar_solicitud(
                 )
             db.auditar(con, usuario["correo"], "descontar existencias", "referencias", fila["sku"], f"-{fila['cantidad']}")
         db.auditar(con, usuario["correo"], f"cerrar como {datos.resultado}", "solicitudes", fila["codigo"], datos.motivo)
+    if fila["codigo_campana"]:
+        _revisar_roas(con, tareas)
     return {"codigo": fila["codigo"], "estado": datos.resultado}
+
+
+def _revisar_roas(con: sqlite3.Connection, tareas: BackgroundTasks) -> None:
+    """Después de guardar: si una campaña quedó bajo el umbral de ROAS, Make avisa a gerencia."""
+    with con:
+        por_avisar = campanas.revisar_alertas(con)
+    if por_avisar:
+        tareas.add_task(make.avisar_roas_bajo, por_avisar)
 
 
 @router.get("/listas")
@@ -472,6 +501,7 @@ def ver_parametros(con: sqlite3.Connection = Depends(conexion), _: dict = Depend
 def cambiar_parametro(
     clave: str,
     cambio: CambioParametro,
+    tareas: BackgroundTasks,
     con: sqlite3.Connection = Depends(conexion),
     usuario: dict = Depends(requiere_rol("gerencia")),
 ):
@@ -483,11 +513,18 @@ def cambiar_parametro(
         regla = precios.Regla.desde_parametros(propuestos)
         int(propuestos["vigencia_dias"])
         int(propuestos["plazo_recordatorio_min"])
+        cartera.Cortes.desde_parametros(propuestos)
+        if Decimal(propuestos["umbral_roas"]) < 0:
+            raise ValueError("umbral negativo")
     except (ValueError, ArithmeticError):
         raise HTTPException(status_code=422, detail="Valor inválido para ese parámetro.") from None
+    if propuestos["version_instrucciones"] not in gemini.versiones():
+        raise HTTPException(status_code=422, detail="Esa versión de instrucciones no existe en gemini/.")
     if not (0 <= regla.margen_minimo <= regla.margen_taller and regla.margen_minimo <= regla.margen_particular):
         raise HTTPException(status_code=422, detail="Los márgenes no pueden quedar por debajo del margen mínimo.")
     with con:
         con.execute("UPDATE parametros SET valor = ? WHERE clave = ?", (cambio.valor.strip(), clave))
         db.auditar(con, usuario["correo"], "cambiar parámetro", "parametros", clave, f"{anterior['valor']} -> {cambio.valor.strip()}")
+    if clave == "umbral_roas":
+        _revisar_roas(con, tareas)
     return {"clave": clave, "valor": cambio.valor.strip()}

@@ -135,3 +135,19 @@ def test_el_formulario_publico_tiene_limite_por_conexion(cliente):
     # El asesor con sesión sigue registrando lo que llega por teléfono o mostrador.
     iniciar(cliente, "asesora@prueba.co", "clave-asesora-1")
     assert cliente.post("/api/solicitudes", json=SOLICITUD | {"canal": "Llamada"}).status_code == 201
+
+
+def test_cambiar_la_clave_en_la_variable_actualiza_al_usuario(cliente, monkeypatch):
+    """En Railway la clave se cambió después del primer arranque y la app seguía con la vieja."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    monkeypatch.setenv(
+        "USUARIOS_PRUEBA",
+        "asesora@prueba.co|Asesora Renombrada|asesor|clave-nueva-asesora;gerente@prueba.co|Gerente Prueba|gerencia|clave-gerente-1",
+    )
+    with TestClient(app) as reiniciado:  # mismo DB_PATH: es la app volviendo a arrancar
+        assert reiniciado.post("/api/sesion", json={"correo": "asesora@prueba.co", "clave": "clave-asesora-1"}).status_code == 401
+        yo = iniciar(reiniciado, "asesora@prueba.co", "clave-nueva-asesora")
+        assert yo["nombre"] == "Asesora Renombrada"

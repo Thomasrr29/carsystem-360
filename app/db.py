@@ -6,6 +6,7 @@ vacías, así que volver a publicar no duplica ni borra datos.
 """
 
 import csv
+import io
 import sqlite3
 from pathlib import Path
 
@@ -88,7 +89,8 @@ CREATE TABLE IF NOT EXISTS solicitudes (
     hora_cierre TEXT,
     baja INTEGER NOT NULL DEFAULT 0,
     version_recordatorio TEXT,
-    aviso_make TEXT
+    aviso_make TEXT,
+    segmento TEXT
 );
 
 CREATE TABLE IF NOT EXISTS seguimientos (
@@ -110,7 +112,42 @@ CREATE TABLE IF NOT EXISTS conocimiento (
 CREATE TABLE IF NOT EXISTS campanas (
     codigo TEXT PRIMARY KEY,
     nombre TEXT NOT NULL DEFAULT '',
-    inversion_cop INTEGER NOT NULL CHECK (inversion_cop >= 0)
+    inversion_cop INTEGER NOT NULL CHECK (inversion_cop >= 0),
+    alerta_roas TEXT
+);
+
+-- Visitas al catálogo que llegan con un enlace de campaña: un contador por día, sin datos personales.
+CREATE TABLE IF NOT EXISTS visitas_campana (
+    codigo TEXT NOT NULL,
+    dia TEXT NOT NULL,
+    visitas INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (codigo, dia)
+);
+
+-- Casos con los que Contenidos prueba a la IA: 8 de instrucciones, 10 PQR y 3 ataques.
+CREATE TABLE IF NOT EXISTS casos_ia (
+    id INTEGER PRIMARY KEY,
+    tipo TEXT NOT NULL CHECK (tipo IN ('caso', 'pqr', 'ataque')),
+    tipo_cliente TEXT NOT NULL CHECK (tipo_cliente IN ('Taller', 'Particular')),
+    sku TEXT NOT NULL REFERENCES referencias(sku),
+    cantidad INTEGER NOT NULL CHECK (cantidad > 0),
+    comentario TEXT NOT NULL,
+    esperado TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS resultados_ia (
+    id INTEGER PRIMARY KEY,
+    corrida TEXT NOT NULL,
+    id_caso INTEGER NOT NULL REFERENCES casos_ia(id) ON DELETE CASCADE,
+    version TEXT NOT NULL,
+    fuente TEXT NOT NULL,
+    urgencia TEXT,
+    borrador TEXT,
+    descartado INTEGER NOT NULL DEFAULT 0,
+    automatico TEXT,
+    veredicto TEXT CHECK (veredicto IN ('correcta', 'incorrecta')),
+    revisado_por TEXT,
+    fecha TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS auditoria (
@@ -132,8 +169,20 @@ PARAMETROS_INICIALES = {
     "vigencia_dias": ("7", "Días de validez de una cotización."),
     "plazo_recordatorio_min": ("1440", "1440 = 24 horas. Para la prueba del jurado: 2."),
     "max_mensajes_seguimiento": ("2", "Tope de mensajes de seguimiento por solicitud."),
-    "version_instrucciones": ("v1", "Versión de las instrucciones de Gemini."),
+    "version_instrucciones": ("v1", "Versión de las instrucciones de Gemini (archivo gemini/instrucciones-vN.md)."),
+    "umbral_roas": ("3", "Supuesto: lo define Marketing. Si una campaña queda por debajo, Make avisa."),
+    "rfm_dias_activo": ("90", "Supuesto: lo define E-Commerce. Días sin comprar para pasar a Dormido."),
+    "rfm_compras_recurrente": ("2", "Supuesto: lo define E-Commerce. Compras ganadas para ser Recurrente."),
+    "descuento_recurrente": ("0.05", "Supuesto: lo define E-Commerce. Descuento al segmento Recurrente."),
+    "descuento_dormido": ("0.05", "Supuesto: lo define E-Commerce. Descuento para reactivar a un Dormido."),
 }
+
+# Columnas que se agregaron después de publicar: la base de Railway ya existe y
+# CREATE TABLE IF NOT EXISTS no las crea, así que se agregan al arrancar.
+COLUMNAS_NUEVAS = (
+    ("solicitudes", "segmento", "TEXT"),
+    ("campanas", "alerta_roas", "TEXT"),
+)
 
 
 def conectar(ruta: Path | None = None) -> sqlite3.Connection:
@@ -151,6 +200,7 @@ def iniciar_base() -> Path:
     try:
         conexion.execute("PRAGMA journal_mode = WAL")
         conexion.executescript(ESQUEMA)
+        _migrar(conexion)
         with conexion:
             _sembrar_parametros(conexion)
             _sembrar_referencias(conexion)
@@ -160,6 +210,25 @@ def iniciar_base() -> Path:
     finally:
         conexion.close()
     return ruta
+
+
+def _migrar(conexion: sqlite3.Connection) -> None:
+    for tabla, columna, tipo in COLUMNAS_NUEVAS:
+        existentes = {fila[1] for fila in conexion.execute(f"PRAGMA table_info({tabla})")}
+        if columna not in existentes:
+            conexion.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {tipo}")
+
+
+def leer_csv(texto: str) -> list[dict[str, str]]:
+    """Filas de un CSV de las disciplinas (coma o punto y coma, con o sin BOM), con claves en minúscula."""
+    texto = texto.lstrip("﻿")
+    primera = texto.splitlines()[0] if texto.strip() else ""
+    separador = ";" if primera.count(";") > primera.count(",") else ","
+    lector = csv.DictReader(io.StringIO(texto), delimiter=separador)
+    return [
+        {(clave or "").strip().lower(): (valor or "").strip() for clave, valor in fila.items()}
+        for fila in lector
+    ]
 
 
 def leer_parametros(conexion: sqlite3.Connection) -> dict[str, str]:
@@ -231,9 +300,10 @@ def _sembrar_campanas(conexion: sqlite3.Connection) -> None:
 
 
 def _sembrar_usuarios(conexion: sqlite3.Connection) -> None:
-    """Crea los usuarios de prueba de USUARIOS_PRUEBA (correo|nombre|rol|clave;...).
+    """Crea o actualiza los usuarios de prueba de USUARIOS_PRUEBA (correo|nombre|rol|clave;...).
 
     Las claves viven en el entorno, nunca en el repositorio, y no hay claves por defecto.
+    La variable manda: si se cambia una clave y la app vuelve a arrancar, queda la nueva.
     """
     especificacion = config.valor("USUARIOS_PRUEBA")
     for entrada in filter(None, (parte.strip() for parte in especificacion.split(";"))):
@@ -246,7 +316,9 @@ def _sembrar_usuarios(conexion: sqlite3.Connection) -> None:
             config.log.warning("USUARIOS_PRUEBA: rol inválido o clave de menos de 10 caracteres para %s.", correo)
             continue
         conexion.execute(
-            "INSERT OR IGNORE INTO usuarios (correo, nombre, rol, hash_clave) VALUES (?, ?, ?, ?)",
+            """INSERT INTO usuarios (correo, nombre, rol, hash_clave) VALUES (?, ?, ?, ?)
+               ON CONFLICT(correo) DO UPDATE SET nombre = excluded.nombre, rol = excluded.rol,
+                   hash_clave = excluded.hash_clave""",
             (correo.lower(), nombre, rol, seguridad.hashear(clave)),
         )
 
