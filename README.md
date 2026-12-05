@@ -55,10 +55,10 @@ Requisitos: Python 3.12 (https://www.python.org/downloads/) y Git.
 ```
 git clone <dirección del repositorio>
 cd <carpeta del repositorio>
-iniciar.bat
+.\iniciar.bat
 ```
 
-En macOS o Linux, el último comando es `./iniciar.sh`. En Windows también sirve hacer doble clic en `iniciar.bat`.
+El `.\` adelante es necesario en PowerShell, la terminal por defecto de Windows. También sirve hacer doble clic en `iniciar.bat`. En macOS o Linux, el último comando es `./iniciar.sh`.
 
 El script hace todo esto:
 
@@ -77,7 +77,7 @@ Volver a correrlo no borra la base.
 
 **Sin claves en `.env`.** Funcionan el catálogo, la solicitud y la respuesta automática en pantalla. No hay inicio de sesión, ni IA (se usa la regla de respaldo), ni correos.
 
-Para probarlo todo en local, completar `.env` y volver a correr `iniciar.bat`:
+Para probarlo todo en local, completar `.env` y volver a correr `.\iniciar.bat`:
 
 - `SESSION_SECRET`: se genera con `python -c "import secrets; print(secrets.token_hex(32))"`.
 - `USUARIOS_PRUEBA`: un asesor y un gerente en el formato `correo|nombre|rol|clave`, separados por `;`.
@@ -232,8 +232,8 @@ Volver a publicar deja la API unos segundos sin servicio: no se publica mientras
 
 ## Respaldo y restauración
 
-- `respaldar.bat` (o `./respaldar.sh`) guarda en `respaldos/` una copia consistente de la base, aunque la app esté encendida.
-- `restaurar.bat` (o `./restaurar.sh`) vuelve al respaldo más reciente, o al que se indique: `restaurar.bat respaldos\carsystem-AAAAMMDD-HHMMSS.db`.
+- `.espaldar.bat` (o `./respaldar.sh`) guarda en `respaldos/` una copia consistente de la base, aunque la app esté encendida.
+- `.estaurar.bat` (o `./restaurar.sh`) vuelve al respaldo más reciente, o al que se indique: `.estaurar.bat respaldos\carsystem-AAAAMMDD-HHMMSS.db`.
   - Pide confirmación y revisa que el archivo sea un respaldo válido.
   - Antes guarda el estado actual como `antes-de-restaurar-….db`, así que la restauración también se puede deshacer.
   - Hay que cerrar la app antes de restaurar.
