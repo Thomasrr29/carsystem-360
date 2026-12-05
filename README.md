@@ -17,7 +17,16 @@ FastAPI y SQLite corren en un solo proceso. La API sirve las pantallas, concentr
 | CRM para asesor y gerencia | https://carsystem-360-production.up.railway.app/crm.html |
 | API (documentación interactiva) | https://carsystem-360-production.up.railway.app/api/docs |
 
-**Usuarios de prueba.** Hay uno por rol (asesor y gerencia) y están en el formulario docente, no en este repositorio. También se puede [arrancar el MVP en un computador](#arrancar-en-un-computador-un-solo-comando) con un solo comando.
+**Usuarios de prueba.** Hay uno por rol para entrar al CRM de la URL pública. También están en el formulario docente.
+
+| Rol | Correo | Clave |
+|---|---|---|
+| Asesora | `asesora@carsystem-prueba.co` | `asesora123#` |
+| Gerencia | `gerencia@carsystem-prueba.co` | `gerencia123#` |
+
+Estas claves son solo para la calificación y se cambian al terminarla.
+
+También se puede [arrancar el MVP en un computador](#arrancar-en-un-computador-un-solo-comando) con un solo comando.
 
 ## Probar el flujo (instrucciones para el jurado)
 
@@ -137,7 +146,7 @@ Cada control tiene su evidencia (capturas) en `docs/evidencia/`.
 | 1 | Autenticación con hash | Las claves se guardan con PBKDF2-SHA256 y sal (`app/seguridad.py`). La sesión va en una cookie firmada con HMAC, `HttpOnly`, y `Secure` en Railway | Con una clave errada, el CRM dice "Correo o clave incorrectos". La tabla `usuarios` solo guarda `pbkdf2_sha256$…` | `test_clave_incorrecta` |
 | 2 | Rol verificado en la API; solo gerencia cambia precios | `requiere_rol` en cada endpoint, no solo en la pantalla. El catálogo público no muestra el costo | Como asesor, `PUT /api/parametros/margen_taller` responde 403 | `test_solo_gerencia_cambia_margenes`, `test_catalogo_publico_tiene_las_12_referencias_sin_costo` |
 | 3 | Validación y consultas parametrizadas | Pydantic rechaza campos de más y valores fuera de rango o de las listas. Todas las consultas usan parámetros `?` | `/api/referencias?q=' OR 1=1 --` no devuelve referencias | `test_consulta_parametrizada_resiste_inyeccion`, `test_sin_ley_1581_se_rechaza` |
-| 4 | Claves en variables de entorno | Las claves viven en `.env`, que git ignora, o en las variables de Railway. `.env.example` no lleva valores | El repositorio no tiene claves | — |
+| 4 | Claves en variables de entorno | Las claves viven en `.env`, que git ignora, o en las variables de Railway. `.env.example` no lleva valores | El repositorio no tiene las claves de Gemini, Make, la sesión ni el reporte. Los usuarios de prueba entran a la app por la variable `USUARIOS_PRUEBA`, no por el código | — |
 | 5 | Solo datos del caso | Datos del expediente, y clientes de prueba con correos del equipo. A Gemini no le llegan ni el nombre ni el correo. El reporte y el aviso al asesor no llevan datos personales | Ver el expediente que recibe Gemini en `app/gemini.py` | `test_expediente_no_lleva_nombre_ni_correo`, `test_filas_sin_datos_personales` |
 | 6 | Usuario y hora de cada cambio | La tabla `auditoria` registra quién y cuándo en estos casos: crear, confirmar y cerrar una cotización; descontar existencias; cambiar un parámetro; cambios en conocimiento y campañas; inicio de sesión | CRM → detalle de una cotización → Historial | — |
 | 7 | Respaldo y restauración de SQLite | `respaldar.bat` / `.sh` hace una copia consistente con la app encendida. `restaurar.bat` / `.sh` pide confirmación, valida el archivo y guarda antes el estado actual | Ver [Respaldo y restauración](#respaldo-y-restauración) | `tests/test_respaldo.py` |
@@ -147,7 +156,7 @@ Cada control tiene su evidencia (capturas) en `docs/evidencia/`.
 
 - La URL de Railway sirve solo HTTPS.
 - La base vive en un volumen privado que solo abre la API: no hay ninguna ruta que la entregue.
-- Las claves no están ni en el navegador ni en el repositorio.
+- Las claves de Gemini, Make, la sesión y el reporte no están ni en el navegador ni en el repositorio.
 - Los usuarios de prueba se cargan desde una variable, sin claves por defecto.
 - Las cuentas del equipo (GitHub, Railway, Google y Make) usan verificación en dos pasos, y Google AI Studio tiene una alerta de presupuesto. La evidencia está en `docs/evidencia/`.
 
@@ -161,7 +170,7 @@ Cada control tiene su evidencia (capturas) en `docs/evidencia/`.
 
 1. Borrar el servicio de Railway.
 2. Revocar la clave de Gemini, el token de reporte y los webhooks de Make.
-3. Desactivar los usuarios de prueba.
+3. Cambiar las claves de los usuarios de prueba o desactivarlos.
 
 ## Uso responsable de la IA
 
@@ -232,8 +241,8 @@ Volver a publicar deja la API unos segundos sin servicio: no se publica mientras
 
 ## Respaldo y restauración
 
-- `.espaldar.bat` (o `./respaldar.sh`) guarda en `respaldos/` una copia consistente de la base, aunque la app esté encendida.
-- `.estaurar.bat` (o `./restaurar.sh`) vuelve al respaldo más reciente, o al que se indique: `.estaurar.bat respaldos\carsystem-AAAAMMDD-HHMMSS.db`.
+- `.\respaldar.bat` (o `./respaldar.sh`) guarda en `respaldos/` una copia consistente de la base, aunque la app esté encendida.
+- `.\restaurar.bat` (o `./restaurar.sh`) vuelve al respaldo más reciente, o al que se indique: `.\restaurar.bat respaldos\carsystem-AAAAMMDD-HHMMSS.db`.
   - Pide confirmación y revisa que el archivo sea un respaldo válido.
   - Antes guarda el estado actual como `antes-de-restaurar-….db`, así que la restauración también se puede deshacer.
   - Hay que cerrar la app antes de restaurar.
@@ -253,7 +262,7 @@ Volver a publicar deja la API unos segundos sin servicio: no se publica mientras
 | Despliegue | `docs/despliegue.md` |
 | Informe de negocio y enlaces de Canva | `docs/negocio.md` |
 | Integrantes y URL del MVP, la API y el repositorio | `integrantes.txt`, en la raíz |
-| Un usuario de prueba por rol | Formulario docente (nunca en el repositorio) |
+| Un usuario de prueba por rol | Formulario docente y [arriba en este README](#carsystem-360--mvp-de-cotizaciones-nivel-alto) |
 
 ## Estado de la entrega
 
@@ -299,4 +308,4 @@ Como pide el reto, el MVP no incluye nada de esto:
 - comercio electrónico en plataformas;
 - video.
 
-Ninguna clave va en este repositorio, y los datos son solo los del caso.
+Ninguna clave de servicios va en este repositorio, y los datos son solo los del caso.
