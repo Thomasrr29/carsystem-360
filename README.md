@@ -25,7 +25,7 @@ El script crea el entorno, instala las dependencias, crea la base `var/carsystem
 
 ## Publicar en Railway
 
-1. New Project → Deploy from GitHub repo → este repositorio. Railway lee `railway.json`: construye con Railpack, arranca con `python -m app` y revisa `/salud`.
+1. New Project → Deploy from GitHub repo → este repositorio (o, desde la carpeta, `railway init` y `railway up` con el CLI de Railway). Railway construye con Railpack: `railpack.json` le da el comando de arranque (`python -m app`), que Railpack no encuentra solo, y `railway.json` revisa `/salud` y reinicia si falla.
 2. En el servicio: agregar un volumen montado en `/data`. Railway entrega la ruta en `RAILWAY_VOLUME_MOUNT_PATH` y la base vive ahí (`/data/carsystem.db`).
 3. Variables: `SESSION_SECRET`, `USUARIOS_PRUEBA`, `GEMINI_API_KEY`, `MAKE_WEBHOOK_COTIZACIONES`, `REPORTE_TOKEN` (y `MAKE_WEBHOOK_SEGUIMIENTO` cuando exista el seguimiento). Railway entrega el dominio en `RAILWAY_PUBLIC_DOMAIN`, que se usa para los enlaces de los correos.
 4. Settings → Networking → Generate Domain (HTTPS).
