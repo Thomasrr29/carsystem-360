@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRM · Carsystem</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;550;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/crm.css">
+<style>
+  .login{min-height:100vh;display:grid;place-items:center;padding:24px}
+  .login .card{width:min(400px,100%)}
+  .login h1{font-size:20px;margin:0 0 4px}
+  .login p{color:var(--text-2);margin:0 0 20px;font-size:13.5px}
+  .error{color:var(--neg);font-size:12.5px}
+  .dl2{display:grid;grid-template-columns:140px 1fr;gap:8px 16px;font-size:13.5px;margin:0}
+  .dl2 dt{color:var(--text-3)}
+  .dl2 dd{margin:0;color:var(--text)}
+  .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-4)}
+  @media (max-width:900px){.grid2{grid-template-columns:1fr}}
+  textarea.input{height:auto;padding:10px 12px;line-height:1.5}
+  .hist{list-style:none;margin:0;padding:0;font-size:13px}
+  .hist li{padding:8px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:12px}
+  .hist small{color:var(--text-3)}
+  .chk-line{display:flex;gap:8px;align-items:flex-start;font-size:13px;color:var(--text-2)}
+  .chk-line input{margin-top:3px}
+  .back .ic{transform:rotate(180deg)}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Saltar al contenido</a>
+<div id="app" class="app"></div>
+<script src="/iconos.js"></script>
+<script src="/crm.js"></script>
+</body>
+</html>

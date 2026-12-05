@@ -76,3 +76,51 @@ def test_solo_gerencia_cambia_margenes(cliente):
 def test_consulta_parametrizada_resiste_inyeccion(cliente):
     datos = cliente.get("/api/referencias", params={"q": "' OR 1=1 --"}).json()
     assert datos["referencias"] == []
+
+
+def _sin_existencias(cliente):
+    respuesta = cliente.post("/api/solicitudes", json=SOLICITUD | {"sku": "EL-402", "cantidad": 6, "tipo_cliente": "Taller"})
+    return respuesta.json()["codigo"]
+
+
+def test_sin_existencias_la_ia_propone_y_el_asesor_confirma(cliente):
+    codigo = _sin_existencias(cliente)
+    iniciar(cliente, "asesora@prueba.co", "clave-asesora-1")
+    detalle = cliente.get(f"/api/solicitudes/{codigo}").json()["solicitud"]
+    # Sin clave de Gemini, la regla de respaldo deja urgencia y borrador para que el flujo siga.
+    assert detalle["urgencia"] == "alta"
+    assert "{nombre}" in detalle["borrador"]
+    confirmada = cliente.post(f"/api/solicitudes/{codigo}/confirmar", json={"borrador_final": detalle["borrador"]})
+    assert confirmada.status_code == 200
+    final = cliente.get(f"/api/solicitudes/{codigo}").json()["solicitud"]
+    assert final["estado"] == "confirmada"
+    assert final["borrador_final"].startswith("Hola Laura,")
+    assert final["asesor"] == "asesora@prueba.co"
+    assert cliente.post(f"/api/solicitudes/{codigo}/confirmar", json={"borrador_final": detalle["borrador"]}).status_code == 409
+
+
+def test_cierre_ganada_descuenta_existencias(cliente):
+    codigo = cliente.post("/api/solicitudes", json=SOLICITUD).json()["codigo"]
+    iniciar(cliente, "asesora@prueba.co", "clave-asesora-1")
+    antes = next(r for r in cliente.get("/api/referencias").json()["referencias"] if r["sku"] == "FR-101")["existencias"]
+    assert cliente.post(f"/api/solicitudes/{codigo}/cerrar", json={"resultado": "ganada", "motivo": "Rapidez de respuesta"}).status_code == 200
+    despues = next(r for r in cliente.get("/api/referencias").json()["referencias"] if r["sku"] == "FR-101")["existencias"]
+    assert despues == antes - SOLICITUD["cantidad"]
+    assert cliente.post(f"/api/solicitudes/{codigo}/cerrar", json={"resultado": "perdida", "motivo": "Precio"}).status_code == 409
+
+
+def test_cierre_exige_motivo_de_la_lista(cliente):
+    codigo = cliente.post("/api/solicitudes", json=SOLICITUD).json()["codigo"]
+    iniciar(cliente, "asesora@prueba.co", "clave-asesora-1")
+    respuesta = cliente.post(f"/api/solicitudes/{codigo}/cerrar", json={"resultado": "perdida", "motivo": "Rapidez de respuesta"})
+    assert respuesta.status_code == 422
+
+
+def test_ganada_sin_existencias_no_deja_negativos(cliente):
+    codigo = _sin_existencias(cliente)
+    iniciar(cliente, "asesora@prueba.co", "clave-asesora-1")
+    borrador = cliente.get(f"/api/solicitudes/{codigo}").json()["solicitud"]["borrador"]
+    cliente.post(f"/api/solicitudes/{codigo}/confirmar", json={"borrador_final": borrador})
+    respuesta = cliente.post(f"/api/solicitudes/{codigo}/cerrar", json={"resultado": "ganada", "motivo": "Confianza"})
+    assert respuesta.status_code == 409
+    assert cliente.get(f"/api/solicitudes/{codigo}").json()["solicitud"]["estado"] == "confirmada"

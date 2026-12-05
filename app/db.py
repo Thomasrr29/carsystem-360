@@ -99,6 +99,14 @@ CREATE TABLE IF NOT EXISTS seguimientos (
     version_mensaje TEXT
 );
 
+CREATE TABLE IF NOT EXISTS conocimiento (
+    id INTEGER PRIMARY KEY,
+    pregunta TEXT NOT NULL,
+    respuesta TEXT NOT NULL,
+    categoria TEXT NOT NULL DEFAULT '',
+    fuente TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS auditoria (
     id INTEGER PRIMARY KEY,
     fecha_hora TEXT NOT NULL,
@@ -141,6 +149,7 @@ def iniciar_base() -> Path:
             _sembrar_parametros(conexion)
             _sembrar_referencias(conexion)
             _sembrar_usuarios(conexion)
+            _sembrar_conocimiento(conexion)
     finally:
         conexion.close()
     return ruta
@@ -185,6 +194,19 @@ def _sembrar_referencias(conexion: sqlite3.Connection) -> None:
             )
             for fila in filas
         ],
+    )
+
+
+def _sembrar_conocimiento(conexion: sqlite3.Connection) -> None:
+    """Base de conocimiento que escribe Contenidos (datos/conocimiento.csv: pregunta,respuesta,categoria,fuente)."""
+    archivo = config.CARPETA_DATOS / "conocimiento.csv"
+    if not archivo.exists() or conexion.execute("SELECT COUNT(*) FROM conocimiento").fetchone()[0]:
+        return
+    with archivo.open(encoding="utf-8-sig", newline="") as entrada:
+        filas = [f for f in csv.DictReader(entrada) if f.get("pregunta") and f.get("respuesta")]
+    conexion.executemany(
+        "INSERT INTO conocimiento (pregunta, respuesta, categoria, fuente) VALUES (?, ?, ?, ?)",
+        [(f["pregunta"].strip(), f["respuesta"].strip(), (f.get("categoria") or "").strip(), (f.get("fuente") or "").strip()) for f in filas],
     )
 
 

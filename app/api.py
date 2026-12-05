@@ -9,8 +9,18 @@ from typing import Iterator
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import config, db, make, precios, seguridad
-from .listas import CANALES, ESTADO_ESPERANDO, ESTADO_RESPONDIDA, Canal, TipoCliente
+from . import config, db, gemini, make, precios, seguridad
+from .listas import (
+    CANALES,
+    ESTADO_CONFIRMADA,
+    ESTADO_ESPERANDO,
+    ESTADO_RESPONDIDA,
+    MOTIVOS_GANADA,
+    MOTIVOS_PERDIDA,
+    Canal,
+    Resultado,
+    TipoCliente,
+)
 
 router = APIRouter(prefix="/api")
 
@@ -266,6 +276,8 @@ def crear_solicitud(
             "respuesta automática" if hay_existencias else "sin existencias: pasa al asesor",
         )
 
+    if not hay_existencias:
+        tareas.add_task(gemini.atender_sin_existencias, id_solicitud)
     if hay_existencias:
         tareas.add_task(make.avisar_solicitud, id_solicitud, "respuesta_automatica")
         return {
@@ -297,6 +309,123 @@ def listar_solicitudes(
         argumentos.append(estado)
     consulta += " ORDER BY s.id DESC LIMIT 500"
     return {"solicitudes": [dict(fila) for fila in con.execute(consulta, argumentos)]}
+
+
+def _solicitud(con: sqlite3.Connection, codigo: str) -> sqlite3.Row:
+    fila = con.execute(
+        """SELECT s.*, r.producto, r.existencias, r.tiempo_reposicion_dias, r.categoria
+           FROM solicitudes s JOIN referencias r ON r.sku = s.sku WHERE s.codigo = ?""",
+        (codigo.upper(),),
+    ).fetchone()
+    if fila is None:
+        raise HTTPException(status_code=404, detail="No existe esa solicitud.")
+    return fila
+
+
+@router.get("/solicitudes/{codigo}")
+def ver_solicitud(
+    codigo: str,
+    con: sqlite3.Connection = Depends(conexion),
+    _: dict = Depends(requiere_rol("asesor", "gerencia")),
+):
+    fila = _solicitud(con, codigo)
+    historial = con.execute(
+        """SELECT fecha_hora, usuario, accion, detalle FROM auditoria
+           WHERE tabla = 'solicitudes' AND id_registro = ? ORDER BY id DESC""",
+        (fila["codigo"],),
+    ).fetchall()
+    return {"solicitud": dict(fila), "historial": [dict(h) for h in historial]}
+
+
+class Confirmacion(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    borrador_final: str = Field(min_length=20, max_length=2000)
+
+
+@router.post("/solicitudes/{codigo}/confirmar")
+def confirmar_solicitud(
+    codigo: str,
+    datos: Confirmacion,
+    tareas: BackgroundTasks,
+    con: sqlite3.Connection = Depends(conexion),
+    usuario: dict = Depends(requiere_rol("asesor", "gerencia")),
+):
+    """La IA propone; el asesor revisa, corrige y confirma. El precio lo pone la API, no el texto."""
+    fila = _solicitud(con, codigo)
+    _, parametros = _regla(con)
+    momento = config.ahora()
+    texto = datos.borrador_final.replace("{nombre}", fila["cliente"].split()[0])
+    vigencia = (momento.date() + timedelta(days=int(parametros["vigencia_dias"]))).isoformat()
+    with con:
+        cambio = con.execute(
+            """UPDATE solicitudes SET estado = ?, borrador_final = ?, asesor = ?, hora_respuesta = ?,
+                   vigencia_hasta = ? WHERE id = ? AND estado = ?""",
+            (ESTADO_CONFIRMADA, texto, usuario["correo"], momento.isoformat(), vigencia, fila["id"], ESTADO_ESPERANDO),
+        )
+        if cambio.rowcount == 0:
+            raise HTTPException(status_code=409, detail="Esta solicitud ya no está esperando al asesor.")
+        db.auditar(con, usuario["correo"], "confirmar y enviar", "solicitudes", fila["codigo"])
+    tareas.add_task(make.avisar_solicitud, fila["id"], "confirmada")
+    return {"codigo": fila["codigo"], "estado": ESTADO_CONFIRMADA, "vigencia_hasta": vigencia}
+
+
+class Cierre(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    resultado: Resultado
+    motivo: str = Field(min_length=2, max_length=60)
+
+
+@router.post("/solicitudes/{codigo}/cerrar")
+def cerrar_solicitud(
+    codigo: str,
+    datos: Cierre,
+    con: sqlite3.Connection = Depends(conexion),
+    usuario: dict = Depends(requiere_rol("asesor", "gerencia")),
+):
+    motivos = MOTIVOS_GANADA if datos.resultado == "ganada" else MOTIVOS_PERDIDA
+    if datos.motivo not in motivos:
+        raise HTTPException(status_code=422, detail=f"Elige un motivo de la lista: {', '.join(motivos)}.")
+    fila = _solicitud(con, codigo)
+    with con:
+        cambio = con.execute(
+            """UPDATE solicitudes SET estado = ?, resultado = ?, motivo = ?, hora_cierre = ?,
+                   asesor = COALESCE(asesor, ?) WHERE id = ? AND estado IN (?, ?)""",
+            (
+                datos.resultado,
+                datos.resultado,
+                datos.motivo,
+                config.ahora().isoformat(),
+                usuario["correo"],
+                fila["id"],
+                ESTADO_RESPONDIDA,
+                ESTADO_CONFIRMADA,
+            ),
+        )
+        if cambio.rowcount == 0:
+            raise HTTPException(status_code=409, detail="Solo se cierra una cotización respondida o confirmada.")
+        if datos.resultado == "ganada":
+            # La venta descuenta existencias en la misma transacción; nunca deja existencias negativas.
+            descuento = con.execute(
+                "UPDATE referencias SET existencias = existencias - ? WHERE sku = ? AND existencias >= ?",
+                (fila["cantidad"], fila["sku"], fila["cantidad"]),
+            )
+            if descuento.rowcount == 0:
+                raise HTTPException(
+                    status_code=409,
+                    detail="No hay existencias suficientes para registrar la venta. Ciérrala cuando llegue la reposición.",
+                )
+            db.auditar(con, usuario["correo"], "descontar existencias", "referencias", fila["sku"], f"-{fila['cantidad']}")
+        db.auditar(con, usuario["correo"], f"cerrar como {datos.resultado}", "solicitudes", fila["codigo"], datos.motivo)
+    return {"codigo": fila["codigo"], "estado": datos.resultado}
+
+
+@router.get("/listas")
+def listas():
+    return {
+        "canales": list(CANALES),
+        "motivos_ganada": list(MOTIVOS_GANADA),
+        "motivos_perdida": list(MOTIVOS_PERDIDA),
+    }
 
 
 # ---------- parámetros (solo gerencia) ----------
