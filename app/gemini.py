@@ -14,6 +14,12 @@ from . import config, db
 
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
 MODELOS_RESPALDO = ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash")
+# Corre en segundo plano, después de responder al cliente: esperar más solo retrasa el aviso al asesor.
+TIEMPO_LIMITE_S = 30
+# Respuestas de Google que significan "ahora no puedo": se prueba el siguiente modelo.
+REINTENTABLES = {429, 500, 502, 503, 504}
+# Clasificar urgencia y redactar tres frases no necesita razonamiento largo; "low" es el de menor latencia.
+NIVEL_RAZONAMIENTO = "low"
 URGENCIAS = ("alta", "media", "baja")
 MENCIONA_PRECIO = re.compile(r"(\$\s?\d|\d[\d.,]*\s*(pesos|cop)\b|descuento|\d+\s?%)", re.IGNORECASE)
 
@@ -70,23 +76,37 @@ def _llamar(sistema: str, expediente: str) -> dict:
     cuerpo = {
         "systemInstruction": {"parts": [{"text": sistema}]},
         "contents": [{"role": "user", "parts": [{"text": expediente}]}],
-        "generationConfig": {"responseMimeType": "application/json", "responseSchema": ESQUEMA, "temperature": 0.3},
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseSchema": ESQUEMA,
+            "temperature": 0.3,
+            "thinkingConfig": {"thinkingLevel": NIVEL_RAZONAMIENTO},
+        },
     }
-    ultimo_error: Exception | None = None
+    problemas: list[str] = []
     for modelo in dict.fromkeys(modelos):
         try:
-            respuesta = httpx.post(URL.format(modelo=modelo), headers={"x-goog-api-key": clave}, json=cuerpo, timeout=20)
-            if respuesta.status_code == 404:
-                continue  # modelo no disponible para esta clave: probar el siguiente
+            respuesta = httpx.post(URL.format(modelo=modelo), headers={"x-goog-api-key": clave}, json=cuerpo, timeout=TIEMPO_LIMITE_S)
+        except httpx.TimeoutException:
+            problemas.append(f"{modelo}: no respondió a tiempo")
+            continue  # modelo saturado o lento: probar el siguiente
+        except httpx.HTTPError as error:
+            problemas.append(f"{modelo}: {type(error).__name__}")
+            break  # sin conexión: los demás modelos tampoco van a responder
+        if respuesta.status_code == 404 or respuesta.status_code in REINTENTABLES:
+            problemas.append(f"{modelo}: {respuesta.status_code}")
+            continue  # modelo no disponible para esta clave, o saturado en este momento: probar el siguiente
+        try:
             respuesta.raise_for_status()
             texto = respuesta.json()["candidates"][0]["content"]["parts"][0]["text"]
             datos = json.loads(texto)
-            datos["fuente"] = modelo
-            return datos
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as error:
-            ultimo_error = error
+            # 400 o 403 (clave o petición mal armada) o una respuesta sin el formato pedido: otro modelo no lo arregla.
+            problemas.append(f"{modelo}: {type(error).__name__}")
             break
-    raise RuntimeError(f"Gemini no respondió: {type(ultimo_error).__name__ if ultimo_error else 'sin modelo disponible'}")
+        datos["fuente"] = modelo
+        return datos
+    raise RuntimeError("Gemini no respondió (" + "; ".join(problemas or ["sin modelo disponible"]) + ")")
 
 
 def proponer(fila, conocimiento: list[dict], version: str) -> dict:
