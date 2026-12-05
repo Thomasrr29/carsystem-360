@@ -9,8 +9,13 @@ os.environ["USUARIOS_PRUEBA"] = (
     "asesora@prueba.co|Asesora Prueba|asesor|clave-asesora-1;"
     "gerente@prueba.co|Gerente Prueba|gerencia|clave-gerente-1"
 )
-for variable in ("MAKE_WEBHOOK_COTIZACIONES", "GEMINI_API_KEY", "RAILWAY_ENVIRONMENT", "RAILWAY_VOLUME_MOUNT_PATH"):
-    os.environ.pop(variable, None)
+# Vacías y no borradas: si se borraran, el .env local las volvería a cargar y las pruebas
+# llamarían de verdad a Make o a Gemini.
+for variable in (
+    "MAKE_WEBHOOK_COTIZACIONES", "MAKE_WEBHOOK_SEGUIMIENTO", "GEMINI_API_KEY", "URL_PUBLICA", "REPORTE_TOKEN",
+    "RAILWAY_ENVIRONMENT", "RAILWAY_VOLUME_MOUNT_PATH", "RAILWAY_PUBLIC_DOMAIN", "DB_PATH",
+):
+    os.environ[variable] = ""
 
 
 @pytest.fixture()

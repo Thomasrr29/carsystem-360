@@ -107,6 +107,12 @@ CREATE TABLE IF NOT EXISTS conocimiento (
     fuente TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS campanas (
+    codigo TEXT PRIMARY KEY,
+    nombre TEXT NOT NULL DEFAULT '',
+    inversion_cop INTEGER NOT NULL CHECK (inversion_cop >= 0)
+);
+
 CREATE TABLE IF NOT EXISTS auditoria (
     id INTEGER PRIMARY KEY,
     fecha_hora TEXT NOT NULL,
@@ -150,6 +156,7 @@ def iniciar_base() -> Path:
             _sembrar_referencias(conexion)
             _sembrar_usuarios(conexion)
             _sembrar_conocimiento(conexion)
+            _sembrar_campanas(conexion)
     finally:
         conexion.close()
     return ruta
@@ -207,6 +214,19 @@ def _sembrar_conocimiento(conexion: sqlite3.Connection) -> None:
     conexion.executemany(
         "INSERT INTO conocimiento (pregunta, respuesta, categoria, fuente) VALUES (?, ?, ?, ?)",
         [(f["pregunta"].strip(), f["respuesta"].strip(), (f.get("categoria") or "").strip(), (f.get("fuente") or "").strip()) for f in filas],
+    )
+
+
+def _sembrar_campanas(conexion: sqlite3.Connection) -> None:
+    """Inversión por campaña que reporta Marketing (datos/campanas.csv: codigo,nombre,inversion_cop)."""
+    archivo = config.CARPETA_DATOS / "campanas.csv"
+    if not archivo.exists() or conexion.execute("SELECT COUNT(*) FROM campanas").fetchone()[0]:
+        return
+    with archivo.open(encoding="utf-8-sig", newline="") as entrada:
+        filas = [f for f in csv.DictReader(entrada) if f.get("codigo") and f.get("inversion_cop")]
+    conexion.executemany(
+        "INSERT INTO campanas (codigo, nombre, inversion_cop) VALUES (?, ?, ?)",
+        [(f["codigo"].strip().upper(), (f.get("nombre") or "").strip(), int(f["inversion_cop"])) for f in filas],
     )
 
 

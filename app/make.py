@@ -2,7 +2,7 @@
 
 import httpx
 
-from . import config, db
+from . import config, correos, db
 
 TIEMPO_LIMITE_S = 8
 
@@ -21,8 +21,11 @@ def avisar(variable: str, carga: dict) -> str:
 
 
 def carga_solicitud(fila, evento: str) -> dict:
-    """Solo lo que el correo necesita: primer nombre, correo de contacto y la cotización."""
-    return {
+    """Solo lo que el correo necesita: primer nombre, correo de contacto y la cotización.
+
+    Incluye el correo ya armado (destinatario, asunto, html); Make solo lo entrega.
+    """
+    return correos.componer(fila, evento) | {
         "evento": evento,
         "codigo": fila["codigo"],
         "primer_nombre": fila["cliente"].split()[0],
@@ -47,7 +50,7 @@ def avisar_solicitud(id_solicitud: int, evento: str, variable: str = "MAKE_WEBHO
     conexion = db.conectar()
     try:
         fila = conexion.execute(
-            """SELECT s.*, r.producto FROM solicitudes s JOIN referencias r ON r.sku = s.sku
+            """SELECT s.*, r.producto, r.existencias FROM solicitudes s JOIN referencias r ON r.sku = s.sku
                WHERE s.id = ?""",
             (id_solicitud,),
         ).fetchone()

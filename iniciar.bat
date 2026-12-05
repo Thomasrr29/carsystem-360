@@ -10,7 +10,7 @@ if not exist .venv (
   echo Creando el entorno de Python...
   %PY% -m venv .venv || goto :error
 )
-call .venv\Scriptsctivate.bat || goto :error
+call .venv\Scripts\activate.bat || goto :error
 echo Instalando dependencias...
 python -m pip install -q -r requirements.txt || goto :error
 if not exist .env (

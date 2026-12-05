@@ -12,7 +12,9 @@ Requisito: Python 3.12 (https://www.python.org/downloads/).
 
 El script crea el entorno, instala las dependencias, crea la base `var/carsystem.db`, carga los CSV de `datos/` y abre la API en http://127.0.0.1:8000. La primera vez copia `.env.example` como `.env`: ahí van las claves (`SESSION_SECRET`, `USUARIOS_PRUEBA`, `GEMINI_API_KEY`, webhooks de Make). Sin ellas el catálogo y la respuesta automática funcionan, pero no hay inicio de sesión, IA ni correos.
 
-Documentación interactiva de la API: http://127.0.0.1:8000/api/docs
+- Catálogo para clientes: http://127.0.0.1:8000/
+- CRM para asesores y gerencia: http://127.0.0.1:8000/crm.html
+- Documentación interactiva de la API: http://127.0.0.1:8000/api/docs
 
 ## Pruebas
 
@@ -25,23 +27,38 @@ Documentación interactiva de la API: http://127.0.0.1:8000/api/docs
 
 1. New Project → Deploy from GitHub repo → este repositorio. Railway lee `railway.json`: construye con Railpack, arranca con `python -m app` y revisa `/salud`.
 2. En el servicio: agregar un volumen montado en `/data`. Railway entrega la ruta en `RAILWAY_VOLUME_MOUNT_PATH` y la base vive ahí (`/data/carsystem.db`).
-3. Variables: `SESSION_SECRET`, `USUARIOS_PRUEBA`, `GEMINI_API_KEY`, `MAKE_WEBHOOK_COTIZACIONES`, `MAKE_WEBHOOK_SEGUIMIENTO`.
+3. Variables: `SESSION_SECRET`, `USUARIOS_PRUEBA`, `GEMINI_API_KEY`, `MAKE_WEBHOOK_COTIZACIONES`, `REPORTE_TOKEN` (y `MAKE_WEBHOOK_SEGUIMIENTO` cuando exista el seguimiento). Railway entrega el dominio en `RAILWAY_PUBLIC_DOMAIN`, que se usa para los enlaces de los correos.
 4. Settings → Networking → Generate Domain (HTTPS).
 5. Revisar que Serverless esté apagado: el seguimiento corre dentro de la API.
 6. Si el registro muestra un error de permisos al escribir en `/data`, agregar la variable `RAILWAY_RUN_UID=0`.
 
 Volver a publicar con un volumen deja la API unos segundos sin servicio: no publicar mientras el jurado prueba.
 
+## Correos (Make)
+
+La API arma cada correo con las plantillas de `correos/` y lo entrega a un webhook de Make, que solo lo envía: al cliente por SMTP o al asesor como miembro del equipo. Railway bloquea el correo saliente en sus planes de prueba y Hobby, por eso el envío sale por Make. Detalle y blueprint en `make/README.md`.
+
+## Tablero (Power BI)
+
+`/api/reporte/solicitudes` y `/api/reporte/indicadores` son de solo lectura y no llevan datos personales. Entra gerencia con su sesión o Power BI con el encabezado `X-Reporte-Token`. Paso a paso y medidas DAX en `powerbi/README.md`.
+
+## Respaldo y restauración
+
+- `respaldar.bat` (o `./respaldar.sh`): guarda una copia consistente de la base en `respaldos/`, aunque la app esté encendida.
+- `restaurar.bat` (o `./restaurar.sh`): vuelve al respaldo más reciente, o al que se indique (`restaurar.bat respaldos\carsystem-AAAAMMDD-HHMMSS.db`). Pide confirmación, revisa que el archivo sea un respaldo válido y antes guarda el estado actual como `antes-de-restaurar-...db`, así que también se puede deshacer. Cerrar la app antes de restaurar.
+
+`respaldos/` no se sube al repositorio.
+
 ## Carpetas
 
-- `app/` API: regla de precio (`precios.py`), base (`db.py`), seguridad (`seguridad.py`), avisos a Make (`make.py`), endpoints (`api.py`)
+- `app/` API: regla de precio (`precios.py`), base (`db.py`), seguridad (`seguridad.py`), endpoints (`api.py`), IA (`gemini.py`), correos (`correos.py`) y avisos a Make (`make.py`), reporte para Power BI (`reporte.py`), respaldo (`respaldo.py`)
 - `web/` pantallas que sirve la API
 - `datos/` CSV del expediente (INV-01 y demás); se cargan en el primer arranque
 - `tests/` pruebas, incluidas las de precio con margen mínimo
-- `make/` blueprints exportados de los escenarios
+- `make/` blueprint del escenario y cómo montarlo
 - `gemini/` instrucciones versionadas y casos de prueba
 - `correos/` plantillas de correo
-- `powerbi/` .pbix y medidas DAX
+- `powerbi/` conexión, medidas DAX y el .pbix
 - `docs/` despliegue, negocio, nota de IA, aportes; `docs/evidencia/` capturas de los 8 controles
 
 Ninguna clave va en este repositorio: viven en `.env` (local) o en las variables de Railway. Los usuarios de prueba por rol se entregan en el formulario docente, nunca aquí.
