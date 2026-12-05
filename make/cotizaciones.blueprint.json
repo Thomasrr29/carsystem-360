@@ -2,7 +2,19 @@
   "name": "Carsystem 360 · Cotizaciones",
   "metadata": {
     "version": 1,
-    "instant": true
+    "instant": true,
+    "scenario": {
+      "roundtrips": 1,
+      "maxErrors": 3,
+      "autoCommit": true,
+      "autoCommitTriggerLast": true,
+      "sequential": false,
+      "slots": null,
+      "confidential": false,
+      "dataloss": false,
+      "dlq": true,
+      "freshVariables": false
+    }
   },
   "flow": [
     {
@@ -69,7 +81,26 @@
                   "x": 600,
                   "y": -150
                 }
-              }
+              },
+              "onerror": [
+                {
+                  "id": 5,
+                  "module": "builtin:Break",
+                  "version": 1,
+                  "parameters": {},
+                  "mapper": {
+                    "retry": true,
+                    "count": 3,
+                    "interval": 10
+                  },
+                  "metadata": {
+                    "designer": {
+                      "x": 900,
+                      "y": -150
+                    }
+                  }
+                }
+              ]
             }
           ]
         },
@@ -102,7 +133,26 @@
                   "x": 600,
                   "y": 150
                 }
-              }
+              },
+              "onerror": [
+                {
+                  "id": 6,
+                  "module": "builtin:Break",
+                  "version": 1,
+                  "parameters": {},
+                  "mapper": {
+                    "retry": true,
+                    "count": 3,
+                    "interval": 10
+                  },
+                  "metadata": {
+                    "designer": {
+                      "x": 900,
+                      "y": 150
+                    }
+                  }
+                }
+              ]
             }
           ]
         }
