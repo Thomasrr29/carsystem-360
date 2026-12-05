@@ -12,7 +12,7 @@ Requisito: Python 3.12 (https://www.python.org/downloads/).
 
 El script crea el entorno, instala las dependencias, crea la base `var/carsystem.db`, carga los CSV de `datos/` y abre la API en http://127.0.0.1:8000. La primera vez copia `.env.example` como `.env`: ahí van las claves (`SESSION_SECRET`, `USUARIOS_PRUEBA`, `GEMINI_API_KEY`, webhooks de Make). Sin ellas el catálogo y la respuesta automática funcionan, pero no hay inicio de sesión, IA ni correos.
 
-- Catálogo para clientes: http://127.0.0.1:8000/
+- Catálogo para clientes: http://127.0.0.1:8000/ (cotiza y muestra la respuesta en pantalla). Para medir una campaña, el enlace lleva su código: `/?c=WA-CMP01` guarda la solicitud con canal "Campaña" y ese código. Cada conexión puede enviar hasta 8 solicitudes cada 10 minutos sin sesión.
 - CRM para asesores y gerencia: http://127.0.0.1:8000/crm.html
 - Documentación interactiva de la API: http://127.0.0.1:8000/api/docs
 

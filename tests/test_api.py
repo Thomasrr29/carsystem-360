@@ -124,3 +124,14 @@ def test_ganada_sin_existencias_no_deja_negativos(cliente):
     respuesta = cliente.post(f"/api/solicitudes/{codigo}/cerrar", json={"resultado": "ganada", "motivo": "Confianza"})
     assert respuesta.status_code == 409
     assert cliente.get(f"/api/solicitudes/{codigo}").json()["solicitud"]["estado"] == "confirmada"
+
+
+def test_el_formulario_publico_tiene_limite_por_conexion(cliente):
+    from app.api import LIMITE_WEB
+
+    for _ in range(LIMITE_WEB):
+        assert cliente.post("/api/solicitudes", json=SOLICITUD).status_code == 201
+    assert cliente.post("/api/solicitudes", json=SOLICITUD).status_code == 429
+    # El asesor con sesión sigue registrando lo que llega por teléfono o mostrador.
+    iniciar(cliente, "asesora@prueba.co", "clave-asesora-1")
+    assert cliente.post("/api/solicitudes", json=SOLICITUD | {"canal": "Llamada"}).status_code == 201

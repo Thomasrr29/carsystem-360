@@ -3,46 +3,143 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Carsystem 360 · Catálogo</title>
+<title>Carsystem · Cotiza tus repuestos</title>
+<meta name="description" content="Cotiza repuestos para tu carro y recibe precio, disponibilidad y vigencia en segundos.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
-  body { font-family: Inter, Arial, sans-serif; margin: 0; background: #F6F7FB; color: #16255C; }
-  main { max-width: 960px; margin: 0 auto; padding: 32px 20px; }
-  h1 { font-size: 24px; margin: 0 0 4px; }
-  p { color: #4A5578; margin: 0 0 24px; }
-  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; }
-  th, td { padding: 12px 16px; text-align: left; border-bottom: 1px solid #E6E8F0; font-size: 14px; }
-  th { background: #16255C; color: #fff; font-weight: 600; }
-  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  :root{
+    --navy:#16255C;--navy-2:#1F3275;--yellow:#FFE810;
+    --text:#0F1E3D;--text-2:#55627C;--text-3:#626D88;
+    --bg:#F6F8FB;--surface:#fff;--surface-2:#F1F4F9;--border:#E3E8F0;--border-strong:#CDD5E3;
+    --pos:#0B7547;--pos-bg:#E7F6EF;--warn:#9A5A0B;--warn-bg:#FDF3E3;--neg:#C3362B;
+    --ring:rgba(22,37,92,.35);--r:12px;--shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06);
+    --shadow-lg:0 2px 4px rgba(16,24,40,.06),0 12px 28px -6px rgba(16,24,40,.18);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:"Inter",-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased}
+  button,input,select,textarea{font:inherit;color:inherit}
+  button{cursor:pointer;background:none;border:0}
+  :focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring);border-radius:8px}
+  .num{font-variant-numeric:tabular-nums}
+  .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  .ic{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+  .skip{position:absolute;left:-999px;top:8px;background:#fff;padding:8px 12px;border-radius:8px;z-index:100}.skip:focus{left:8px}
+  .wrap{max-width:1120px;margin:0 auto;padding:0 20px}
+
+  header.top{background:var(--surface);border-bottom:1px solid var(--border)}
+  header.top .wrap{display:flex;align-items:center;gap:12px;height:64px}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;color:var(--navy);text-decoration:none}
+  .logo span{width:34px;height:34px;border-radius:50%;background:var(--navy);color:var(--yellow);display:grid;place-items:center;font-size:13px;letter-spacing:.02em}
+  .top .sp{flex:1}
+  .top a.asesor{font-size:13.5px;color:var(--text-2);text-decoration:none}.top a.asesor:hover{color:var(--navy);text-decoration:underline}
+
+  .hero{background:var(--navy);color:#fff}
+  .hero .wrap{padding-top:40px;padding-bottom:40px;display:grid;gap:20px}
+  .hero h1{font-size:clamp(26px,4vw,38px);line-height:1.15;letter-spacing:-.02em;max-width:680px}
+  .hero h1 em{font-style:normal;background:linear-gradient(transparent 62%,rgba(255,232,16,.55) 0)}
+  .hero p{color:#C9D1E6;max-width:600px;font-size:16px}
+  .puntos{display:flex;flex-wrap:wrap;gap:8px 20px;font-size:14px;color:#E3E8F3;list-style:none}
+  .puntos li{display:flex;align-items:center;gap:8px}.puntos .ic{color:var(--yellow)}
+
+  .controles{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:28px 0 16px}
+  .seg{display:inline-flex;background:var(--surface);border:1px solid var(--border-strong);border-radius:10px;padding:3px;gap:2px}
+  .seg button{height:34px;padding:0 14px;border-radius:7px;font-size:14px;font-weight:600;color:var(--text-2)}
+  .seg button[aria-pressed="true"]{background:var(--navy);color:#fff}
+  .buscar{position:relative;flex:1;min-width:220px;max-width:440px}
+  .buscar .ic{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--text-3)}
+  .buscar input{width:100%;height:42px;padding:0 12px 0 38px;border:1px solid var(--border-strong);border-radius:10px;background:var(--surface)}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}
+  .chip{height:32px;padding:0 14px;border-radius:99px;border:1px solid var(--border-strong);background:var(--surface);font-size:13.5px;font-weight:500;color:var(--text-2)}
+  .chip[aria-pressed="true"]{border-color:var(--navy);color:var(--navy);background:#E9ECF5}
+  .nota{font-size:13px;color:var(--text-3);margin:-8px 0 16px}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px;padding-bottom:56px}
+  .item{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);box-shadow:var(--shadow);padding:18px;display:flex;flex-direction:column;gap:10px}
+  .item .cat{font-size:11.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-3)}
+  .item h3{font-size:16.5px;line-height:1.3}
+  .item .sku{font-size:12.5px;color:var(--text-3)}
+  .item .precio{font-size:22px;font-weight:700;color:var(--navy);margin-top:auto}
+  .item .precio small{font-size:12.5px;font-weight:500;color:var(--text-3)}
+  .etiquetas{display:flex;flex-wrap:wrap;gap:6px}
+  .estado{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;padding:3px 9px;border-radius:6px}
+  .estado--si{background:var(--pos-bg);color:var(--pos)}.estado--no{background:var(--warn-bg);color:var(--warn)}
+  .oferta{background:var(--yellow);color:var(--navy);font-size:12px;font-weight:700;padding:3px 9px;border-radius:6px}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:42px;padding:0 18px;border-radius:10px;font-size:14.5px;font-weight:600;border:1px solid transparent}
+  .btn--primary{background:var(--navy);color:#fff}.btn--primary:hover{background:var(--navy-2)}
+  .btn--primary[disabled]{opacity:.6;cursor:progress}
+  .btn--ghost{color:var(--text-2);border-color:var(--border-strong)}.btn--ghost:hover{background:var(--surface-2)}
+  .vacio{grid-column:1/-1;text-align:center;padding:48px 16px;color:var(--text-2)}
+
+  .velo{position:fixed;inset:0;background:rgba(15,30,61,.45);z-index:40}
+  .panel{position:fixed;top:0;right:0;bottom:0;width:min(500px,100vw);background:var(--surface);z-index:50;display:flex;flex-direction:column;box-shadow:var(--shadow-lg)}
+  .panel__h{display:flex;align-items:flex-start;gap:12px;padding:20px 24px;border-bottom:1px solid var(--border)}
+  .panel__h h2{font-size:19px;line-height:1.3}.panel__h p{font-size:13px;color:var(--text-3)}
+  .panel__h .x{margin-left:auto;width:36px;height:36px;border-radius:8px;display:grid;place-items:center;color:var(--text-2);flex:none}.panel__h .x:hover{background:var(--surface-2)}
+  .panel__b{padding:20px 24px 28px;overflow:auto;display:grid;gap:16px;align-content:start}
+  .resumen{background:var(--surface-2);border-radius:10px;padding:14px 16px;display:grid;gap:4px;font-size:14px}
+  .resumen .fila{display:flex;justify-content:space-between;gap:12px}.resumen .total{font-size:17px;font-weight:700;color:var(--navy)}
+  .resumen .aviso{font-size:13px;color:var(--warn);margin-top:4px}
+  .form{display:grid;gap:16px}
+  .field{display:grid;gap:6px}
+  .field label,.field legend{font-size:13.5px;font-weight:600}
+  fieldset.field{border:0}
+  .field .ayuda{font-size:12.5px;color:var(--text-3)}
+  .field input,.field select,.field textarea{width:100%;height:42px;padding:0 12px;border:1px solid var(--border-strong);border-radius:10px;background:var(--surface)}
+  .field textarea{height:auto;padding:10px 12px;resize:vertical}
+  .tres{display:grid;grid-template-columns:1fr 1fr 96px;gap:10px}
+  .check{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;color:var(--text-2)}
+  .check input{margin-top:3px;width:16px;height:16px;flex:none;accent-color:var(--navy)}
+  .error{color:var(--neg);font-size:13.5px}
+  .legal{font-size:12px;color:var(--text-3)}
+  .listo{display:grid;gap:14px}
+  .sello{width:48px;height:48px;border-radius:50%;display:grid;place-items:center;background:var(--pos-bg);color:var(--pos)}
+  .sello--espera{background:var(--warn-bg);color:var(--warn)}
+  .listo h3{font-size:21px;line-height:1.25}
+  .listo p{color:var(--text-2)}
+  footer{border-top:1px solid var(--border);background:var(--surface);font-size:13px;color:var(--text-3)}
+  footer .wrap{padding:20px}
+  @media (max-width:560px){.tres{grid-template-columns:1fr 1fr}.tres .anio{grid-column:1/-1}.hero .wrap{padding-top:28px;padding-bottom:28px}.field input,.field textarea,.buscar input{font-size:16px}}
 </style>
 </head>
 <body>
-<main>
-  <h1>Catálogo Carsystem</h1>
-  <p id="estado">Cargando referencias…</p>
-  <table>
-    <thead><tr><th>Referencia</th><th>Producto</th><th>Categoría</th><th class="num">Existencias</th><th class="num">Precio particular</th></tr></thead>
-    <tbody id="filas"></tbody>
-  </table>
+<a class="skip" href="#catalogo">Saltar al catálogo</a>
+<header class="top"><div class="wrap">
+  <a class="logo" href="/"><span aria-hidden="true">CS</span>Carsystem</a>
+  <div class="sp"></div>
+  <a class="asesor" href="/crm.html">¿Eres asesor? Entrar</a>
+</div></header>
+
+<section class="hero"><div class="wrap">
+  <h1>Cotiza tu repuesto y recibe el precio <em>en segundos</em></h1>
+  <p>Elige la referencia, dinos cuántas necesitas y te mostramos el precio, el total y hasta cuándo es válido. Si no la tenemos, un asesor te responde por correo.</p>
+  <ul class="puntos">
+    <li><svg class="ic" aria-hidden="true"><use href="#i-zap"/></svg>Respuesta inmediata si hay existencias</li>
+    <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>Precio fijo durante la vigencia</li>
+    <li><svg class="ic" aria-hidden="true"><use href="#i-mail"/></svg>Copia en tu correo</li>
+  </ul>
+</div></section>
+
+<main id="catalogo" class="wrap">
+  <div class="controles">
+    <div class="seg" role="group" aria-label="Tipo de cliente">
+      <button type="button" data-tipo="Particular" aria-pressed="true">Soy particular</button>
+      <button type="button" data-tipo="Taller" aria-pressed="false">Soy taller</button>
+    </div>
+    <label class="buscar"><span class="sr">Buscar repuesto</span>
+      <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="q" type="search" placeholder="Busca por repuesto o referencia (ej. freno, FI-601)" autocomplete="off">
+    </label>
+  </div>
+  <div class="chips" id="chips" role="group" aria-label="Categoría"></div>
+  <p class="nota" id="nota" aria-live="polite"></p>
+  <div class="grid" id="grid"><p class="vacio">Cargando el catálogo…</p></div>
 </main>
-<script>
-  const pesos = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 });
-  fetch('/api/referencias?tipo_cliente=Particular')
-    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
-    .then(({ referencias }) => {
-      document.getElementById('estado').textContent = `${referencias.length} referencias del inventario INV-01.`;
-      const filas = document.getElementById('filas');
-      for (const r of referencias) {
-        const tr = document.createElement('tr');
-        for (const [texto, clase] of [[r.sku], [r.producto], [r.categoria], [r.existencias, 'num'], [pesos.format(r.precio), 'num']]) {
-          const td = document.createElement('td');
-          td.textContent = texto;
-          if (clase) td.className = clase;
-          tr.appendChild(td);
-        }
-        filas.appendChild(tr);
-      }
-    })
-    .catch(() => { document.getElementById('estado').textContent = 'No se pudo cargar el catálogo.'; });
-</script>
+
+<footer><div class="wrap">Carsystem · Precios en pesos colombianos. Tratamos tus datos según la Ley 1581 de 2012.</div></footer>
+
+<div id="capa"></div>
+<script src="/iconos.js"></script>
+<script src="/catalogo.js"></script>
 </body>
 </html>

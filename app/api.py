@@ -2,6 +2,9 @@
 
 import re
 import sqlite3
+import threading
+import time
+from collections import defaultdict, deque
 from datetime import timedelta
 from decimal import Decimal
 from typing import Iterator
@@ -26,6 +29,25 @@ router = APIRouter(prefix="/api")
 
 PATRON_CORREO = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
 PATRON_CAMPANA = re.compile(r"^[A-Z0-9][A-Z0-9-]{1,29}$")
+
+# El formulario público dispara correos: se limita por conexión para que no sirva para
+# mandar correos en masa. Los asesores con sesión no tienen límite.
+LIMITE_WEB = 8
+VENTANA_WEB_S = 600
+_solicitudes_web: dict[str, deque] = defaultdict(deque)
+_candado_web = threading.Lock()
+
+
+def _permitir_solicitud_web(origen: str) -> bool:
+    ahora = time.monotonic()
+    with _candado_web:
+        recientes = _solicitudes_web[origen]
+        while recientes and ahora - recientes[0] > VENTANA_WEB_S:
+            recientes.popleft()
+        if len(recientes) >= LIMITE_WEB:
+            return False
+        recientes.append(ahora)
+        return True
 
 
 # ---------- dependencias ----------
@@ -207,10 +229,16 @@ class SolicitudEntrada(BaseModel):
 def crear_solicitud(
     datos: SolicitudEntrada,
     tareas: BackgroundTasks,
+    request: Request,
     con: sqlite3.Connection = Depends(conexion),
     usuario: dict | None = Depends(usuario_opcional),
 ):
     if usuario is None:
+        if not _permitir_solicitud_web(request.client.host if request.client else "desconocido"):
+            raise HTTPException(
+                status_code=429,
+                detail="Recibimos varias solicitudes desde tu conexión. Intenta de nuevo en unos minutos.",
+            )
         # El cliente que entra por la web no elige canal: lo fija la API.
         canal = "Campaña" if datos.codigo_campana else "Web"
         registrado_por = "cliente (web)"

@@ -23,7 +23,10 @@ def cliente(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "prueba.db"))
     from fastapi.testclient import TestClient
 
+    from app import api
     from app.main import app
+
+    api._solicitudes_web.clear()
 
     with TestClient(app) as cliente_http:
         yield cliente_http
