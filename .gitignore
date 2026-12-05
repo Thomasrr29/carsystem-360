@@ -1,5 +1,14 @@
 .env
 *.env
+!.env.example
 secretos/
 ~$*
 .DS_Store
+.venv/
+__pycache__/
+.pytest_cache/
+var/
+*.db
+*.db-wal
+*.db-shm
+respaldos/

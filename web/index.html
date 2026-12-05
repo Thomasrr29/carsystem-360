@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carsystem 360 · Catálogo</title>
+<style>
+  body { font-family: Inter, Arial, sans-serif; margin: 0; background: #F6F7FB; color: #16255C; }
+  main { max-width: 960px; margin: 0 auto; padding: 32px 20px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  p { color: #4A5578; margin: 0 0 24px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; }
+  th, td { padding: 12px 16px; text-align: left; border-bottom: 1px solid #E6E8F0; font-size: 14px; }
+  th { background: #16255C; color: #fff; font-weight: 600; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Catálogo Carsystem</h1>
+  <p id="estado">Cargando referencias…</p>
+  <table>
+    <thead><tr><th>Referencia</th><th>Producto</th><th>Categoría</th><th class="num">Existencias</th><th class="num">Precio particular</th></tr></thead>
+    <tbody id="filas"></tbody>
+  </table>
+</main>
+<script>
+  const pesos = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 });
+  fetch('/api/referencias?tipo_cliente=Particular')
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(({ referencias }) => {
+      document.getElementById('estado').textContent = `${referencias.length} referencias del inventario INV-01.`;
+      const filas = document.getElementById('filas');
+      for (const r of referencias) {
+        const tr = document.createElement('tr');
+        for (const [texto, clase] of [[r.sku], [r.producto], [r.categoria], [r.existencias, 'num'], [pesos.format(r.precio), 'num']]) {
+          const td = document.createElement('td');
+          td.textContent = texto;
+          if (clase) td.className = clase;
+          tr.appendChild(td);
+        }
+        filas.appendChild(tr);
+      }
+    })
+    .catch(() => { document.getElementById('estado').textContent = 'No se pudo cargar el catálogo.'; });
+</script>
+</body>
+</html>
