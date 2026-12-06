@@ -1,0 +1,13 @@
+codigo,cliente,tipo_cliente,segmento,ventas_cop
+C003,AutoServicio Centro,Taller,Talleres Aliados,5030000
+C011,Taller 24 Horas,Taller,Talleres Aliados,4340000
+C001,Taller La 80,Taller,Talleres Aliados,2980000
+C004,Taller Ruta 65,Taller,Talleres Aliados,2320000
+C005,Diagnóstico Motor,Taller,Talleres Aliados,1160000
+C009,Julián Álvarez,Particular,Particulares Frecuentes,4440000
+C007,Daniel Torres,Particular,Particulares Frecuentes,3770000
+C010,Camila Pérez,Particular,Particulares Frecuentes,2070000
+C008,María Restrepo,Particular,Particulares Frecuentes,625000
+C002,Mecánica Rápida,Taller,Nuevos y una compra,554000
+C012,Santiago Ruiz,Particular,Nuevos y una compra,177000
+C006,Laura Gómez,Particular,Nuevos y una compra,59000

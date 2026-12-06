@@ -4,6 +4,7 @@ import pytest
 
 # Antes de importar la app: base temporal, hash rápido y usuarios de prueba que solo existen aquí.
 os.environ["HASH_ITERACIONES"] = "1000"
+os.environ["SEGUIMIENTO_INTERVALO_S"] = "0"
 os.environ["SESSION_SECRET"] = "secreto-solo-para-pruebas"
 os.environ["USUARIOS_PRUEBA"] = (
     "asesora@prueba.co|Asesora Prueba|asesor|clave-asesora-1;"

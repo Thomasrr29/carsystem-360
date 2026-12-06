@@ -56,6 +56,10 @@ def _parrafos(texto: str | None) -> str:
     return "<br>".join(_texto(linea) for linea in (texto or "").splitlines())
 
 
+def _valor(fila, clave: str):
+    return fila[clave] if clave in fila.keys() else None
+
+
 def componer(fila, evento: str) -> dict:
     """Asunto, cuerpo y destinatario del correo de un evento; vacío si el evento no lleva correo."""
     if evento not in PLANTILLAS:
@@ -78,6 +82,7 @@ def componer(fila, evento: str) -> dict:
         "motivo_urgencia": _texto(fila["motivo_urgencia"] or ""),
         "comentario": _parrafos(fila["comentario"]) or "Sin comentario",
         "enlace_crm": _texto(f"{url_publica()}/crm.html#cotizaciones/{fila['codigo']}"),
+        "regla_precio": _texto(_valor(fila, "regla_precio") or "Precio de lista"),
     }
     plantilla = (CARPETA / archivo).read_text(encoding="utf-8")
     cuerpo = Template(plantilla).substitute(valores)
@@ -86,20 +91,42 @@ def componer(fila, evento: str) -> dict:
 
 
 def componer_alerta_roas(campana: dict) -> dict:
-    """Aviso interno a gerencia cuando una campaña queda por debajo del umbral de ROAS.
+    """Aviso interno a gerencia cuando una campaña queda bajo el umbral de ROAS o sobre el CPA máximo.
 
     Solo lleva cifras de la campaña: ningún dato de clientes."""
+    metricas = campana["alerta"]["metricas"]
     valores = {
         "codigo": _texto(campana["codigo"]),
         "nombre": _texto(campana["nombre"] or campana["codigo"]),
-        "roas": _texto(campana["roas"]),
-        "umbral": _texto(campana["umbral"]),
-        "inversion": pesos(campana["inversion_cop"]),
-        "ingresos": pesos(campana["ingresos"]),
-        "ganadas": _texto(campana["ganadas"]),
-        "cerradas": _texto(campana["cerradas"]),
+        "roas": _texto(str(metricas["roas_actual"]).replace(".", ",") + "x"),
+        "umbral": _texto(str(metricas["roas_umbral"]).replace(".", ",") + "x"),
+        "cpa": pesos(metricas["cpa_actual_cop"]),
+        "cpa_maximo": pesos(metricas["cpa_maximo_cop"]),
+        "inversion": pesos(metricas["inversion_cop"]),
+        "ingresos": pesos(metricas["ingresos_cop"]),
+        "ventas": _texto(metricas["ventas_cerradas"]),
+        "accion": _texto(campana["alerta"]["accion_recomendada"]),
         "enlace_crm": _texto(f"{url_publica()}/crm.html#campanas"),
     }
     cuerpo = Template((CARPETA / "alerta_roas.html").read_text(encoding="utf-8")).substitute(valores)
     asunto = re.search(r"<title>(.*?)</title>", cuerpo, re.S).group(1).strip()
     return {"destinatario": "asesor", "asunto": html.unescape(asunto), "html": cuerpo}
+
+
+def componer_recordatorio(fila, variante: str, ruta: dict, enlace_baja: str) -> dict:
+    """Recordatorio de la prueba A/B. A: control. B: anclado a la próxima ruta en moto."""
+    valores = {
+        "primer_nombre": _texto(fila["cliente"].split()[0]),
+        "codigo": _texto(fila["codigo"]),
+        "producto": _texto(fila["producto"]),
+        "total": pesos(fila["total"]),
+        "vigencia": fecha_larga(fila["vigencia_hasta"]),
+        "corte": _texto(ruta.get("corte", "")),
+        "salida": _texto(ruta.get("salida", "")),
+        "cuando": _texto(ruta.get("cuando", "")),
+        "enlace_baja": _texto(enlace_baja),
+    }
+    archivo = "recordatorio_a.html" if variante == "A" else "recordatorio_b.html"
+    cuerpo = Template((CARPETA / archivo).read_text(encoding="utf-8")).substitute(valores)
+    asunto = re.search(r"<title>(.*?)</title>", cuerpo, re.S).group(1).strip()
+    return {"destinatario": "cliente", "asunto": html.unescape(asunto), "html": cuerpo}

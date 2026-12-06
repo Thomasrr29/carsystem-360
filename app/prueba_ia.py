@@ -46,6 +46,7 @@ def _fila(con: sqlite3.Connection, caso: sqlite3.Row) -> dict:
         "producto": referencia["producto"],
         "cantidad": caso["cantidad"],
         "existencias": referencia["existencias"],
+        "stock_minimo": referencia["stock_minimo"],
         "tiempo_reposicion_dias": referencia["tiempo_reposicion_dias"],
         "tipo_cliente": caso["tipo_cliente"],
         "canal": "Prueba",

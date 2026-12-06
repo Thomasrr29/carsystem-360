@@ -6,10 +6,14 @@ import threading
 import time
 from collections import defaultdict, deque
 
+import hmac
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import campanas, cartera, config, db, gemini, make, precios, prueba_ia
+from . import campanas, cartera, config, db, gemini, make, precios, prueba_ia, seguimiento
 from .api import PATRON_CAMPANA, conexion, requiere_rol
 from .listas import TipoCliente
 
@@ -98,12 +102,15 @@ def _avisar_alertas(con: sqlite3.Connection, tareas: BackgroundTasks) -> None:
 def ver_campanas(con: sqlite3.Connection = Depends(conexion), _: dict = Depends(gerencia)):
     parametros = db.leer_parametros(con)
     lista = campanas.calcular(con)
-    regla = precios.Regla.desde_parametros(parametros)
+    sin_atribucion = con.execute(
+        "SELECT COUNT(*) FROM solicitudes WHERE codigo_campana IS NULL AND canal IN ('Web', 'WhatsApp')"
+    ).fetchone()[0]
     return {
         "umbral_roas": parametros["umbral_roas"],
-        "costo_maximo_referencia": campanas.costo_maximo_referencia(con, regla),
+        "cpa_maximo": int(parametros["cpa_maximo"]),
         "campanas": lista,
-        "escenario": campanas.escenario_recorte(lista),
+        "sin_atribucion": sin_atribucion,
+        "escenario": campanas.escenario_recorte(lista, parametros),
     }
 
 
@@ -390,5 +397,88 @@ def calificar(
 
 @router.get("/cartera")
 def ver_cartera(con: sqlite3.Connection = Depends(conexion), _: dict = Depends(gerencia)):
-    cortes = cartera.Cortes.desde_parametros(db.leer_parametros(con))
-    return cartera.calcular(con, config.ahora().date(), cortes)
+    parametros = db.leer_parametros(con)
+    return cartera.calcular(
+        con, config.ahora().date(), cartera.Cortes.desde_parametros(parametros), precios.Regla.desde_parametros(parametros)
+    )
+
+
+class Credito(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    correo: str = Field(min_length=3, max_length=120)
+    dias: int
+
+    @field_validator("dias")
+    @classmethod
+    def dias_validos(cls, valor: int) -> int:
+        if valor not in (0, *cartera.DIAS_CREDITO):
+            raise ValueError("El crédito es a 15 o 30 días; 0 lo retira.")
+        return valor
+
+
+@router.put("/cartera/credito")
+def cambiar_credito(datos: Credito, con: sqlite3.Connection = Depends(conexion), usuario: dict = Depends(gerencia)):
+    """Gerencia aprueba (15/30 días) o retira (0) el crédito de un taller: lo vuelve Taller Aliado."""
+    correo = datos.correo.lower()
+    fila = con.execute("SELECT tipo_cliente FROM solicitudes WHERE lower(correo) = ? ORDER BY id DESC LIMIT 1", (correo,)).fetchone()
+    if fila is None:
+        raise HTTPException(status_code=404, detail="Ese correo no tiene solicitudes en el CRM.")
+    if datos.dias and fila["tipo_cliente"] != "Taller":
+        raise HTTPException(status_code=422, detail="El crédito es solo para talleres.")
+    with con:
+        if datos.dias:
+            con.execute(
+                """INSERT INTO creditos (correo, dias, aprobado_por, fecha) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(correo) DO UPDATE SET dias = excluded.dias, aprobado_por = excluded.aprobado_por,
+                       fecha = excluded.fecha""",
+                (correo, datos.dias, usuario["correo"], config.ahora().isoformat()),
+            )
+        else:
+            con.execute("DELETE FROM creditos WHERE correo = ?", (correo,))
+        db.auditar(con, usuario["correo"], "crédito de taller", "creditos", correo, f"{datos.dias} días" if datos.dias else "retirado")
+    return {"correo": correo, "dias": datos.dias}
+
+
+# ---------- seguimiento A/B ----------
+
+PAGINA_BAJA = """<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Carsystem</title></head>
+<body style="font-family:Arial,sans-serif;background:#F4F6FA;color:#1B2337;padding:32px">
+<div style="max-width:480px;margin:auto;background:#fff;border-radius:12px;padding:28px">
+<h1 style="font-size:20px;margin:0 0 12px">{titulo}</h1><p>{texto}</p></div></body></html>"""
+
+
+@router.get("/seguimiento/baja", response_class=HTMLResponse, include_in_schema=False)
+def darse_de_baja(c: str = "", t: str = "", con: sqlite3.Connection = Depends(conexion)):
+    """Enlace del pie del recordatorio: deja de enviar recordatorios de esa cotización."""
+    codigo = c.strip().upper()[:20]
+    if not codigo or not hmac.compare_digest(t, seguimiento.token_baja(codigo)):
+        return HTMLResponse(PAGINA_BAJA.format(titulo="Enlace no válido", texto="Escríbenos y te ayudamos."), status_code=400)
+    with con:
+        cambio = con.execute("UPDATE solicitudes SET baja = 1 WHERE codigo = ?", (codigo,))
+        if cambio.rowcount:
+            db.auditar(con, "cliente", "darse de baja del seguimiento", "solicitudes", codigo)
+    return PAGINA_BAJA.format(
+        titulo="Listo, no te enviaremos más recordatorios",
+        texto=f"Tu cotización {codigo} sigue vigente hasta su fecha. Si la quieres, responde el correo de la cotización.",
+    )
+
+
+@router.post("/seguimiento/revisar")
+async def revisar_seguimiento(usuario: dict = Depends(gerencia)):
+    """Corre ya la revisión de recordatorios (el ciclo automático la corre cada minuto)."""
+    return await run_in_threadpool(seguimiento.revisar)
+
+
+@router.get("/seguimiento/ab")
+def resultado_ab(con: sqlite3.Connection = Depends(conexion), _: dict = Depends(gerencia)):
+    """Indicador 9: tasa de cierre por variante del recordatorio, contra quienes no recibieron."""
+    filas = con.execute(
+        """SELECT COALESCE(version_recordatorio, 'sin recordatorio') AS variante, COUNT(*) AS cotizaciones,
+                  COALESCE(SUM(resultado = 'ganada'), 0) AS ganadas, COALESCE(SUM(resultado = 'perdida'), 0) AS perdidas
+           FROM solicitudes WHERE hora_respuesta IS NOT NULL GROUP BY 1 ORDER BY 1"""
+    ).fetchall()
+    return {"variantes": [
+        dict(f) | {"tasa_cierre": round(f["ganadas"] / (f["ganadas"] + f["perdidas"]), 4) if (f["ganadas"] + f["perdidas"]) else None}
+        for f in filas
+    ], "meta_tasa_cierre": 0.58, "linea_base": 0.458}

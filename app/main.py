@@ -1,5 +1,6 @@
 """Aplicación: API y pantallas en un solo proceso."""
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -7,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, db
+from . import config, db, seguimiento
 from .api import router
 from .negocio import router as router_negocio
 from .reporte import router as router_reporte
@@ -22,7 +23,9 @@ async def ciclo_de_vida(_: FastAPI):
     faltantes = [v for v in ("SESSION_SECRET", "GEMINI_API_KEY", "MAKE_WEBHOOK_COTIZACIONES") if not config.valor(v)]
     if faltantes:
         config.log.warning("Variables sin configurar: %s", ", ".join(faltantes))
+    tarea = asyncio.create_task(seguimiento.ciclo())
     yield
+    tarea.cancel()
 
 
 app = FastAPI(title="Carsystem 360", lifespan=ciclo_de_vida, docs_url="/api/docs", openapi_url="/api/openapi.json")

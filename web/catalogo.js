@@ -41,6 +41,7 @@ const CAMPANA = (() => {
 
 let TIPO = 'Particular';
 let REFS = [];
+let INFO = {};
 let CATEGORIA = '';
 let BUSQUEDA = '';
 
@@ -55,7 +56,8 @@ async function cargar() {
   try {
     const r = await fetch(`/api/referencias?tipo_cliente=${encodeURIComponent(TIPO)}`, { credentials: 'omit' });
     if (!r.ok) throw new Error(r.status);
-    REFS = (await r.json()).referencias;
+    INFO = await r.json();
+    REFS = INFO.referencias;
     pintarChips();
     pintar();
   } catch {
@@ -72,21 +74,34 @@ function pintarChips() {
 function pintar() {
   const q = plano(BUSQUEDA.trim());
   const lista = REFS.filter(r => (!CATEGORIA || r.categoria === CATEGORIA) && plano(`${r.sku} ${r.producto} ${r.categoria}`).includes(q));
-  $('#nota').textContent = `${lista.length} de ${REFS.length} referencias · precios para ${TIPO === 'Taller' ? 'talleres' : 'particulares'}`;
+  const ruta = INFO.proxima_ruta?.texto ? ` · ${INFO.proxima_ruta.texto} · domicilio ${COP(INFO.domicilio_cop)}` : '';
+  $('#nota').textContent = `${lista.length} de ${REFS.length} referencias${ruta}`;
+  $('#cupon').innerHTML = INFO.cupon ? `${ic('check')} Oferta de Inauguración: usa el cupón <b>${esc(INFO.cupon.codigo)}</b> y ahorra ${Math.round(INFO.cupon.descuento * 100)} % en tu primer pedido web (hasta el ${esc(fechaLarga(INFO.cupon.hasta))}).` : '';
+  $('#cupon').hidden = !INFO.cupon;
   $('#grid').innerHTML = lista.length ? lista.map(r => `
     <article class="item">
       <span class="cat">${esc(r.categoria)}</span>
       <h3>${esc(r.producto)}</h3>
-      <span class="sku">Ref. ${esc(r.sku)}</span>
+      <span class="sku">Ref. ${esc(r.sku)}${r.marca_comercial ? ' · ' + esc(r.marca_comercial) : ''}${r.garantia_meses ? ` · garantía ${r.garantia_meses} meses` : ''}</span>
+      ${r.vehiculos ? `<p class="veh">${esc(r.vehiculos)}${r.compatibilidad === 'por_validar' ? ' · <i>un asesor confirma la compatibilidad</i>' : ''}</p>` : ''}
+      ${r.advertencia ? `<p class="advertencia">${ic('alert')}${esc(r.advertencia)}</p>` : ''}
       <div class="etiquetas">
         ${r.existencias > 0 ? `<span class="estado estado--si">${ic('check')}Disponible: ${r.existencias}</span>` : `<span class="estado estado--no">${ic('clock')}Por encargo</span>`}
-        ${r.en_oferta ? '<span class="oferta">Oferta de inauguración</span>' : ''}
+        ${r.precio_cupon ? `<span class="oferta">Con cupón ${COP(r.precio_cupon)}</span>` : ''}
       </div>
       <p class="precio num">${COP(r.precio)} <small>c/u</small></p>
+      ${TIPO === 'Taller' ? `<p class="aliado">Taller Aliado: ${COP(r.precio_aliado)} c/u desde ${INFO.aliado_min_unidades} unidades</p>` : ''}
       <button type="button" class="btn btn--primary" data-sku="${esc(r.sku)}">Cotizar</button>
     </article>`).join('')
     : '<p class="vacio">No encontramos ese repuesto. Prueba con otra palabra o con la referencia, por ejemplo FR-101.</p>';
 }
+
+const AVISO_CUPON = {
+  EXPIRED: 'El cupón ya venció: te cotizamos al precio de lista.',
+  NOT_STARTED: 'El cupón aún no está vigente: te cotizamos al precio de lista.',
+  NOT_STACKABLE: 'Ya tienes el descuento de tu segmento; el cupón no se suma.',
+  ALREADY_USED: 'Ya usaste el cupón en una compra anterior.',
+};
 
 /* ---------- panel de cotización ---------- */
 let focoAnterior = null;
@@ -119,6 +134,7 @@ function abrir(sku) {
             <input id="fan" class="anio" aria-label="Año" placeholder="Año" type="number" inputmode="numeric" min="1980" max="2030">
           </div>
         </fieldset>
+        <div class="field"><label for="fcu">Cupón (opcional)</label><input id="fcu" maxlength="20" autocapitalize="characters" placeholder="${INFO.cupon ? esc(INFO.cupon.codigo) : ''}"><span class="ayuda">Solo primer pedido web; no se suma a otros descuentos.</span></div>
         <div class="field"><label for="fco">Comentario (opcional)</label><textarea id="fco" rows="3" maxlength="500" placeholder="Por ejemplo: lo necesito para el viernes"></textarea></div>
         <label class="check"><input type="checkbox" id="fley"> <span>Autorizo a Carsystem a tratar mis datos personales para responder esta cotización, según la Ley 1581 de 2012.</span></label>
         <label class="check"><input type="checkbox" id="fseg"> <span>Quiero recibir seguimiento de esta cotización (máximo dos mensajes; puedo darme de baja cuando quiera).</span></label>
@@ -131,9 +147,10 @@ function abrir(sku) {
   const resumen = () => {
     const n = Math.max(1, Math.min(100, Number($('#fc').value) || 1));
     $('#resumen').innerHTML = `
-      <div class="fila"><span>Precio unitario (${TIPO === 'Taller' ? 'taller' : 'particular'})</span><span class="num">${COP(r.precio)}</span></div>
+      <div class="fila"><span>Precio de lista</span><span class="num">${COP(r.precio)}</span></div>
       <div class="fila"><span>Cantidad</span><span class="num">${n}</span></div>
-      <div class="fila total"><span>Total estimado</span><span class="num">${COP(r.precio * n)}</span></div>
+      <div class="fila total"><span>Total de lista</span><span class="num">${COP(r.precio * n)}</span></div>
+      <p class="aviso">Tu precio final (descuento de Taller Aliado, Particular Frecuente o cupón) lo calcula el sistema al enviar. El domicilio (${COP(INFO.domicilio_cop)}) se informa antes de despachar.</p>
       ${n > r.existencias ? `<p class="aviso">Hoy tenemos ${r.existencias}. Igual puedes pedirla: un asesor te confirma la reposición.</p>` : ''}`;
   };
   resumen();
@@ -166,6 +183,7 @@ async function enviar(r) {
         comentario: $('#fco').value.trim() || null,
         ley_1581: true, autoriza_seguimiento: $('#fseg').checked,
         codigo_campana: CAMPANA || null,
+        cupon: $('#fcu').value.trim() || null,
       }),
     });
     const datos = await respuesta.json().catch(() => null);
@@ -186,10 +204,13 @@ function resultado(r, datos, correo, cantidad) {
       <h3 tabindex="-1" id="rt">Tu cotización ${esc(datos.codigo)} está lista</h3>
       <div class="resumen">
         <div class="fila"><span>${esc(r.producto)}</span><span class="num">× ${cantidad}</span></div>
-        <div class="fila"><span>Precio unitario</span><span class="num">${COP(datos.precio_unitario)}</span></div>
+        <div class="fila"><span>Precio de lista</span><span class="num">${COP(datos.precio_lista)}</span></div>
+        <div class="fila"><span>Tu precio (${esc(datos.regla_precio)})</span><span class="num">${COP(datos.precio_unitario)}</span></div>
         <div class="fila total"><span>Total</span><span class="num">${COP(datos.total)}</span></div>
         <div class="fila"><span>Válida hasta</span><span>${esc(fechaLarga(datos.vigencia_hasta))}</span></div>
       </div>
+      ${AVISO_CUPON[datos.promo_status] ? `<p class="aviso">${AVISO_CUPON[datos.promo_status]}</p>` : ''}
+      ${INFO.proxima_ruta?.texto ? `<p>${esc(INFO.proxima_ruta.texto)}.</p>` : ''}
       <p>Te enviamos una copia a <b>${esc(correo)}</b>. Para separarla, responde ese correo o acércate a la tienda con el número <b>${esc(datos.codigo)}</b>.</p>`
     : `
       <h3 tabindex="-1" id="rt">Recibimos tu solicitud ${esc(datos.codigo)}</h3>

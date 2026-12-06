@@ -38,7 +38,7 @@ def test_respuesta_automatica_llega_armada_al_cliente(cliente, avisos):
     assert aviso["asunto"] == f"Tu cotización {codigo} · Carsystem"
     vence = config.ahora().date() + timedelta(days=7)
     assert "Hola Laura," in aviso["html"]
-    assert "$ 110.700" in aviso["html"] and "$ 221.400" in aviso["html"]
+    assert "$ 128.000" in aviso["html"] and "$ 256.000" in aviso["html"] and "Precio de lista" in aviso["html"]
     assert correos.fecha_larga(vence.isoformat()) in aviso["html"]
     assert "$" + "codigo" not in aviso["html"]
 

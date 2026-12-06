@@ -1,55 +1,64 @@
-"""Cartera RFM: recencia, frecuencia y valor de cada cliente según sus compras ganadas.
+"""Cartera RFM del frente de E-Commerce: recencia, frecuencia y valor según las compras ganadas.
 
-Tres segmentos, con cortes que define E-Commerce en Parámetros:
-- Recurrente: tiene al menos `rfm_compras_recurrente` compras y la última fue hace
-  `rfm_dias_activo` días o menos (el taller que vuelve).
-- Dormido: su última compra fue hace más de `rfm_dias_activo` días.
-- Una compra: el resto de clientes con compras (el particular típico).
-Quien aún no compra es un prospecto: no entra a la cartera ni recibe descuento de segmento.
+Tres segmentos operativos, con cortes que E-Commerce cambia en Parámetros:
+- Talleres Aliados: taller con `aliado_compras_min` compras o más, o más de `aliado_valor_min`
+  en compras, o con crédito aprobado por gerencia (15 o 30 días). 8 % desde 2 unidades.
+- Particulares Frecuentes: particular con `frecuente_compras_min` compras o más. 4 % de lealtad.
+- Nuevos y una compra: el resto de clientes con compras (en riesgo de fuga). Precio de lista
+  y el cupón de la Oferta de Inauguración.
+Quien aún no compra es un prospecto: precio de lista y puede usar el cupón; si es un taller
+con crédito aprobado, ya es Taller Aliado.
 El cliente se identifica por su correo; la cartera solo la ve gerencia.
 """
 
+import csv
 import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-SEGMENTOS = ("Recurrente", "Una compra", "Dormido")
+from . import config
+from .precios import ALIADOS, FRECUENTES, NUEVOS, Regla, porcentaje
+
+SEGMENTOS = (ALIADOS, FRECUENTES, NUEVOS)
+DIAS_CREDITO = (15, 30)
 
 
 @dataclass(frozen=True)
 class Cortes:
-    dias_activo: int
-    compras_recurrente: int
-    descuentos: dict[str, Decimal]
+    aliado_compras: int
+    aliado_valor: int
+    frecuente_compras: int
 
     @classmethod
     def desde_parametros(cls, parametros: dict[str, str]) -> "Cortes":
         cortes = cls(
-            dias_activo=int(parametros["rfm_dias_activo"]),
-            compras_recurrente=int(parametros["rfm_compras_recurrente"]),
-            descuentos={
-                "Recurrente": Decimal(parametros["descuento_recurrente"]),
-                "Dormido": Decimal(parametros["descuento_dormido"]),
-                "Una compra": Decimal(0),
-            },
+            aliado_compras=int(parametros["aliado_compras_min"]),
+            aliado_valor=int(parametros["aliado_valor_min"]),
+            frecuente_compras=int(parametros["frecuente_compras_min"]),
         )
-        if cortes.dias_activo < 1 or cortes.compras_recurrente < 2:
+        if cortes.aliado_compras < 2 or cortes.frecuente_compras < 2 or cortes.aliado_valor < 0:
             raise ValueError("Cortes de la cartera fuera de rango.")
-        if any(not (0 <= d < 1) for d in cortes.descuentos.values()):
-            raise ValueError("Los descuentos van entre 0 y 1.")
         return cortes
 
 
-def segmento(compras: int, dias_desde_ultima: int, cortes: Cortes) -> str | None:
+def segmento(tipo_cliente: str, compras: int, valor: int, credito: bool, cortes: Cortes) -> str | None:
+    if tipo_cliente == "Taller" and (credito or compras >= cortes.aliado_compras or valor > cortes.aliado_valor):
+        return ALIADOS
     if compras == 0:
         return None
-    if dias_desde_ultima > cortes.dias_activo:
-        return "Dormido"
-    if compras >= cortes.compras_recurrente:
-        return "Recurrente"
-    return "Una compra"
+    if tipo_cliente == "Particular" and compras >= cortes.frecuente_compras:
+        return FRECUENTES
+    return NUEVOS
+
+
+def beneficio(seg: str, regla: Regla) -> str:
+    if seg == ALIADOS:
+        return f"{porcentaje(regla.descuento_aliado)} desde {regla.aliado_min_unidades} unidades · crédito 15/30 días · despacho prioritario"
+    if seg == FRECUENTES:
+        return f"{porcentaje(regla.descuento_frecuente)} de lealtad · contado"
+    return f"Precio de lista · cupón {regla.cupon_codigo} ({porcentaje(regla.cupon_descuento)}) en el primer pedido web"
 
 
 def _dia(iso: str) -> date:
@@ -70,15 +79,29 @@ def _compras(con: sqlite3.Connection, correo: str | None = None) -> dict[str, li
     return por_cliente
 
 
-def segmento_de(con: sqlite3.Connection, correo: str, hoy: date, cortes: Cortes) -> str | None:
+def creditos(con: sqlite3.Connection) -> dict[str, int]:
+    return {f["correo"]: f["dias"] for f in con.execute("SELECT correo, dias FROM creditos")}
+
+
+def segmento_de(con: sqlite3.Connection, correo: str, tipo_cliente: str, cortes: Cortes) -> str | None:
     """Segmento del cliente en el momento de cotizar: lo usa la regla de precio."""
     compras = _compras(con, correo).get(correo.lower(), [])
-    if not compras:
-        return None
-    return segmento(len(compras), (hoy - _dia(compras[-1]["fecha"])).days, cortes)
+    credito = con.execute("SELECT 1 FROM creditos WHERE correo = ?", (correo.lower(),)).fetchone() is not None
+    tipo = compras[-1]["tipo_cliente"] if compras else tipo_cliente
+    return segmento(tipo, len(compras), sum(c["total"] or 0 for c in compras), credito, cortes)
 
 
-def calcular(con: sqlite3.Connection, hoy: date, cortes: Cortes) -> dict:
+def expediente() -> list[dict]:
+    """Cartera del expediente al 30 de septiembre (informe de E-Commerce): la línea base."""
+    archivo = config.CARPETA_DATOS / "cartera-expediente.csv"
+    if not archivo.exists():
+        return []
+    with archivo.open(encoding="utf-8-sig", newline="") as entrada:
+        return [f | {"ventas_cop": int(f["ventas_cop"])} for f in csv.DictReader(entrada)]
+
+
+def calcular(con: sqlite3.Connection, hoy: date, cortes: Cortes, regla: Regla) -> dict:
+    credito = creditos(con)
     clientes = []
     for correo, compras in _compras(con).items():
         fechas = [_dia(c["fecha"]) for c in compras]
@@ -89,11 +112,12 @@ def calcular(con: sqlite3.Connection, hoy: date, cortes: Cortes) -> dict:
             intervalo = (fechas[-1] - fechas[0]).days / (len(fechas) - 1)
             if intervalo >= 1:  # compras del mismo día no dicen cada cuánto vuelve
                 proxima = (fechas[-1] + timedelta(days=round(intervalo))).isoformat()
-        seg = segmento(len(compras), recencia, cortes)
+        tipo = compras[-1]["tipo_cliente"]
+        seg = segmento(tipo, len(compras), valor, correo in credito, cortes)
         clientes.append({
             "cliente": compras[-1]["cliente"],
             "correo": correo,
-            "tipo_cliente": compras[-1]["tipo_cliente"],
+            "tipo_cliente": tipo,
             "compras": len(compras),
             "valor": valor,
             "ticket": round(valor / len(compras)),
@@ -101,10 +125,22 @@ def calcular(con: sqlite3.Connection, hoy: date, cortes: Cortes) -> dict:
             "dias_desde_ultima": recencia,
             "proxima_recompra": proxima,
             "segmento": seg,
-            "descuento": str(cortes.descuentos[seg]),
+            "credito_dias": credito.get(correo),
         })
-    clientes.sort(key=lambda c: (-c["valor"], c["dias_desde_ultima"]))
+    # Talleres con crédito aprobado que aún no compran: ya son aliados.
+    for correo, dias in credito.items():
+        if correo not in {c["correo"] for c in clientes}:
+            fila = con.execute(
+                "SELECT cliente FROM solicitudes WHERE lower(correo) = ? ORDER BY id DESC LIMIT 1", (correo,)
+            ).fetchone()
+            clientes.append({
+                "cliente": fila["cliente"] if fila else correo, "correo": correo, "tipo_cliente": "Taller",
+                "compras": 0, "valor": 0, "ticket": None, "ultima_compra": None, "dias_desde_ultima": None,
+                "proxima_recompra": None, "segmento": ALIADOS, "credito_dias": dias,
+            })
+    clientes.sort(key=lambda c: (-c["valor"], c["dias_desde_ultima"] if c["dias_desde_ultima"] is not None else 10**6))
 
+    total = sum(c["valor"] for c in clientes)
     resumen = []
     for seg in SEGMENTOS:
         grupo = [c for c in clientes if c["segmento"] == seg]
@@ -115,16 +151,19 @@ def calcular(con: sqlite3.Connection, hoy: date, cortes: Cortes) -> dict:
             "clientes": len(grupo),
             "compras": compras,
             "valor": valor,
+            "participacion": round(valor / total, 4) if total else None,
             "ticket": round(valor / compras) if compras else None,
-            "descuento": str(cortes.descuentos[seg]),
+            "beneficio": beneficio(seg, regla),
         })
     prospectos = con.execute(
         """SELECT COUNT(DISTINCT lower(correo)) FROM solicitudes WHERE lower(correo) NOT IN
-           (SELECT lower(correo) FROM solicitudes WHERE resultado = 'ganada')"""
+           (SELECT lower(correo) FROM solicitudes WHERE resultado = 'ganada')
+           AND lower(correo) NOT IN (SELECT correo FROM creditos)"""
     ).fetchone()[0]
     return {
-        "cortes": {"dias_activo": cortes.dias_activo, "compras_recurrente": cortes.compras_recurrente},
+        "cortes": {"aliado_compras": cortes.aliado_compras, "aliado_valor": cortes.aliado_valor, "frecuente_compras": cortes.frecuente_compras},
         "resumen": resumen,
         "prospectos": prospectos,
         "clientes": clientes,
+        "expediente": expediente(),
     }

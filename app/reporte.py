@@ -6,6 +6,8 @@ Entra gerencia con su sesión, o Power BI con el encabezado `X-Reporte-Token`
 en tabla sin pasos extra.
 """
 
+import hashlib
+import hmac
 import secrets
 import sqlite3
 from collections import defaultdict
@@ -14,7 +16,8 @@ from statistics import median
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from . import config
+from . import campanas as modulo_campanas
+from . import config, db, inventario
 from .api import conexion, usuario_opcional
 
 router = APIRouter(prefix="/api/reporte", tags=["reporte"])
@@ -36,12 +39,23 @@ def _minutos(desde: str | None, hasta: str | None) -> float | None:
     return round((datetime.fromisoformat(hasta) - datetime.fromisoformat(desde)).total_seconds() / 60, 1)
 
 
+def _cliente_id(correo: str) -> str:
+    """Identificador estable y no reversible del cliente, para contar venta cruzada sin entregar el correo.
+
+    Se firma con SESSION_SECRET (o REPORTE_TOKEN): sin la clave no se puede volver al correo
+    ni probar correos conocidos.
+    """
+    clave = (config.valor("SESSION_SECRET") or config.valor("REPORTE_TOKEN") or "carsystem").encode()
+    return "C-" + hmac.new(clave, correo.strip().lower().encode(), hashlib.sha256).hexdigest()[:12]
+
+
 def _filas(con: sqlite3.Connection) -> list[dict]:
     consulta = """
         SELECT s.id, s.codigo, s.hora_llegada, s.hora_respuesta, s.hora_cierre, s.respuesta_automatica,
                s.canal, s.tipo_cliente, s.codigo_campana, s.sku, r.categoria, s.cantidad,
                s.precio_unitario, s.total, s.estado, s.resultado, s.motivo, s.urgencia,
-               s.version_recordatorio, s.segmento
+               s.version_recordatorio, s.segmento, s.correo, s.marca, s.linea, s.anio,
+               (SELECT COUNT(*) FROM seguimientos g WHERE g.id_solicitud = s.id AND g.tipo LIKE 'recordatorio%') AS recordatorios
         FROM solicitudes s JOIN referencias r ON r.sku = s.sku
         ORDER BY s.id"""
     filas = []
@@ -69,6 +83,14 @@ def _filas(con: sqlite3.Connection) -> list[dict]:
             "urgencia": f["urgencia"],
             "version_recordatorio": f["version_recordatorio"],
             "segmento": f["segmento"],
+            "cliente_id": _cliente_id(f["correo"]),
+            "marca": f["marca"],
+            "linea": f["linea"],
+            "anio": f["anio"],
+            "hora_cierre": f["hora_cierre"],
+            "minutos_cierre": _minutos(f["hora_llegada"], f["hora_cierre"]),
+            "recordatorios": f["recordatorios"],
+            "con_recordatorio": f["recordatorios"] > 0,
         })
     return filas
 
@@ -107,14 +129,14 @@ def calcular_indicadores(con: sqlite3.Connection) -> list[dict]:
     # 5. Recuperadas tras recordatorio: solicitudes con recordatorio que terminaron ganadas.
     con_recordatorio = {
         fila["id_solicitud"]
-        for fila in con.execute("SELECT DISTINCT id_solicitud FROM seguimientos WHERE tipo = 'recordatorio'")
+        for fila in con.execute("SELECT DISTINCT id_solicitud FROM seguimientos WHERE tipo LIKE 'recordatorio%'")
     }
     ganadas_tras = con.execute(
-        "SELECT COUNT(*) FROM solicitudes WHERE resultado = 'ganada' AND id IN (SELECT id_solicitud FROM seguimientos WHERE tipo = 'recordatorio')"
+        "SELECT COUNT(*) FROM solicitudes WHERE resultado = 'ganada' AND id IN (SELECT id_solicitud FROM seguimientos WHERE tipo LIKE 'recordatorio%')"
     ).fetchone()[0]
     salida.append(_fila(5, "Recuperadas tras recordatorio", _proporcion(ganadas_tras, len(con_recordatorio)),
-                        "proporción", None, "Sin registro", "La define E-Commerce",
-                        "" if con_recordatorio else "Se mide cuando el seguimiento esté activo."))
+                        "proporción", 0.458, "45,8 % sin recordatorio", "Mayor a 58 %",
+                        "Recordatorio a los 90 min (prueba A/B)." if con_recordatorio else "Se mide cuando salga el primer recordatorio."))
 
     # 6. Venta cruzada: clientes con ventas ganadas de dos o más referencias distintas.
     # El correo solo se usa aquí para agrupar; no sale del servidor.
@@ -130,19 +152,19 @@ def calcular_indicadores(con: sqlite3.Connection) -> list[dict]:
         salida.append(_fila(7, "Conversión por segmento", _cierre([f for f in filas if f["tipo_cliente"] == segmento]),
                             "proporción", None, "Histórico (COT-01)", "La define la mesa", segmento=segmento))
 
-    # 8. ROAS por campaña: ventas ganadas sobre la inversión que reporta Marketing.
-    inversion = {f["codigo"]: f["inversion_cop"] for f in con.execute("SELECT codigo, inversion_cop FROM campanas")}
-    campanas = sorted({f["codigo_campana"] for f in filas if f["codigo_campana"]} | set(inversion))
-    for codigo in campanas:
-        ventas = sum(f["total"] or 0 for f in filas if f["codigo_campana"] == codigo and f["ganada"])
-        gasto = inversion.get(codigo)
-        salida.append(_fila(8, "ROAS por campaña", round(ventas / gasto, 2) if gasto else None, "veces",
-                            None, "Expediente", "La define Marketing",
-                            f"Ventas {ventas}" + ("" if gasto else "; falta la inversión en datos/campanas.csv"),
-                            segmento=codigo))
-    if not campanas:
+    # 8. ROAS por campaña: línea base del piloto + ventas ganadas en el CRM, sobre la inversión de Marketing.
+    parametros_roas = db.leer_parametros(con)
+    lista = [c for c in modulo_campanas.calcular(con) if c["inversion_cop"] or not c["registrada"]]
+    for c in lista:
+        nota = f"Ventas {c['ventas']} · ingresos {c['ingresos']}"
+        nota += f" · CPA {c['cpa']} (máx. {parametros_roas['cpa_maximo']})" if c["cpa"] is not None else ""
+        nota += "" if c["inversion_cop"] else "; falta la inversión en datos/campanas.csv"
+        salida.append(_fila(8, "ROAS por campaña", c["roas"], "veces", float(parametros_roas["umbral_roas"]),
+                            "Umbral " + parametros_roas["umbral_roas"].replace(".", ",") + "x", "Igual o mayor al umbral",
+                            nota, segmento=c["codigo"]))
+    if not lista:
         salida.append(_fila(8, "ROAS por campaña", None, "veces", None, "Expediente", "La define Marketing",
-                            "Aún no hay solicitudes con código de campaña."))
+                            "Aún no hay campañas con inversión."))
 
     # 9. Conversión por versión A/B del recordatorio.
     versiones = sorted({f["version_recordatorio"] for f in filas if f["version_recordatorio"]})
@@ -165,3 +187,73 @@ def reporte_solicitudes(con: sqlite3.Connection = Depends(conexion)) -> list[dic
 def reporte_indicadores(con: sqlite3.Connection = Depends(conexion)) -> list[dict]:
     """Los 9 indicadores del reto con su línea base y su meta."""
     return calcular_indicadores(con)
+
+
+def _referencias(con: sqlite3.Connection) -> list[dict]:
+    """INV-01 con la diferencia entre lo registrado en la hoja y el conteo físico."""
+    salida = []
+    for f in con.execute("SELECT * FROM referencias ORDER BY sku"):
+        reorden = inventario.punto_reorden(f["unidades_vendidas_jul_sep"], f["tiempo_reposicion_dias"], f["stock_minimo"])
+        salida.append({
+            "sku": f["sku"],
+            "producto": f["producto"],
+            "categoria": f["categoria"],
+            "existencias": f["existencias"],
+            "stock_registrado": f["stock_registrado"],
+            "diferencia_registro": f["existencias"] - f["stock_registrado"],
+            "stock_minimo": f["stock_minimo"],
+            "critico": f["existencias"] <= f["stock_minimo"],
+            "precio_lista_cop": f["precio_lista_cop"],
+            "punto_reorden": reorden,
+            "pedir": f["existencias"] <= reorden,
+            "tiempo_reposicion_dias": f["tiempo_reposicion_dias"],
+            "unidades_vendidas_jul_sep": f["unidades_vendidas_jul_sep"],
+            "costo_promedio_cop": f["costo_promedio_cop"],
+            "fecha_conteo_fisico": f["fecha_conteo_fisico"],
+        })
+    return salida
+
+
+def _campanas(con: sqlite3.Connection) -> list[dict]:
+    """Por campaña: inversión, línea base, ventas del CRM, ROAS, CPA y visitas (Power BI)."""
+    return [
+        {
+            "codigo_campana": c["codigo"],
+            "nombre": c["nombre"],
+            "canal": c["canal"],
+            "inversion_cop": c["inversion_cop"],
+            "visitas": c["visitas"],
+            "ventas_base": c["ventas_base"],
+            "ingresos_base": c["ingresos_base"],
+            "ventas": c["ventas"],
+            "ingresos": c["ingresos"],
+            "roas": c["roas"],
+            "cpa": c["cpa"],
+            "bajo_umbral": c["bajo_umbral"],
+        }
+        for c in modulo_campanas.calcular(con)
+    ]
+
+
+@router.get("/referencias", dependencies=[Depends(acceso_reporte)])
+def reporte_referencias(con: sqlite3.Connection = Depends(conexion)) -> list[dict]:
+    """Una fila por referencia de INV-01, con la diferencia registrado frente a físico."""
+    return _referencias(con)
+
+
+@router.get("/campanas", dependencies=[Depends(acceso_reporte)])
+def reporte_campanas(con: sqlite3.Connection = Depends(conexion)) -> list[dict]:
+    """Una fila por código de campaña: inversión y visitas."""
+    return _campanas(con)
+
+
+@router.get("/todo", dependencies=[Depends(acceso_reporte)])
+def reporte_todo(con: sqlite3.Connection = Depends(conexion)) -> dict:
+    """Todo el reporte en una sola llamada, para la sincronización con Google Apps Script."""
+    return {
+        "generado": config.ahora().isoformat(),
+        "solicitudes": _filas(con),
+        "indicadores": calcular_indicadores(con),
+        "referencias": _referencias(con),
+        "campanas": _campanas(con),
+    }

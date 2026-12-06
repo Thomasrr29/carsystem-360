@@ -12,7 +12,7 @@ from typing import Iterator
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import campanas, cartera, config, db, gemini, inventario, make, precios, seguridad
+from . import campanas, cartera, config, db, gemini, inventario, make, precios, seguimiento, seguridad
 from .listas import (
     CANALES,
     ESTADO_CONFIRMADA,
@@ -132,6 +132,11 @@ def _regla(con: sqlite3.Connection) -> tuple[precios.Regla, dict[str, str]]:
     return precios.Regla.desde_parametros(parametros), parametros
 
 
+def precio_lista(fila: sqlite3.Row, regla: precios.Regla) -> int:
+    """Precio de lista de CAT-01. Si una referencia nueva aún no lo tiene, se cobra el piso de margen."""
+    return fila["precio_lista_cop"] or precios.precio_minimo(fila["costo_promedio_cop"], regla)
+
+
 @router.get("/referencias")
 def listar_referencias(
     tipo_cliente: TipoCliente = "Particular",
@@ -142,33 +147,45 @@ def listar_referencias(
     con: sqlite3.Connection = Depends(conexion),
     usuario: dict | None = Depends(usuario_opcional),
 ):
-    regla, _ = _regla(con)
+    regla, parametros = _regla(con)
     hoy = config.ahora().date()
     consulta = "SELECT * FROM referencias r WHERE 1 = 1"
     argumentos: list = []
     if q.strip():
-        consulta += " AND (r.sku LIKE ? OR r.producto LIKE ? OR r.categoria LIKE ?)"
+        consulta += " AND (r.sku LIKE ? OR r.producto LIKE ? OR r.categoria LIKE ? OR r.marca_comercial LIKE ?)"
         patron = f"%{q.strip()}%"
-        argumentos += [patron, patron, patron]
-    hay_compatibilidad = con.execute("SELECT COUNT(*) FROM compatibilidad").fetchone()[0] > 0
-    filtro_vehiculo = hay_compatibilidad and bool(marca or linea or anio)
+        argumentos += [patron, patron, patron, patron]
+    filtro_vehiculo = bool(marca or linea or anio)
     if filtro_vehiculo:
-        consulta += """ AND EXISTS (SELECT 1 FROM compatibilidad c WHERE c.sku = r.sku
+        # Las referencias sin vehículos confirmados también salen, marcadas "por validar" con el asesor.
+        consulta += """ AND (NOT EXISTS (SELECT 1 FROM compatibilidad c WHERE c.sku = r.sku)
+                        OR EXISTS (SELECT 1 FROM compatibilidad c WHERE c.sku = r.sku
                         AND (? = '' OR c.marca = ?) AND (? = '' OR c.linea = ?)
-                        AND (? IS NULL OR ? BETWEEN c.anio_desde AND c.anio_hasta))"""
+                        AND (? IS NULL OR ? BETWEEN c.anio_desde AND c.anio_hasta)))"""
         argumentos += [marca, marca, linea, linea, anio, anio]
     consulta += " ORDER BY r.sku"
+    confirmadas = {f[0] for f in con.execute("SELECT DISTINCT sku FROM compatibilidad")}
+    cupon_activo = precios.cupon_vigente(regla, hoy)
     es_gerencia = usuario is not None and usuario["rol"] == "gerencia"
     referencias = []
     for fila in con.execute(consulta, argumentos):
-        descuento = Decimal(fila["oferta_descuento"])
+        lista, costo = precio_lista(fila, regla), fila["costo_promedio_cop"]
+        aliado = precios.cotizar(lista, costo, regla.aliado_min_unidades, precios.ALIADOS, regla)
         item = {
             "sku": fila["sku"],
             "producto": fila["producto"],
             "categoria": fila["categoria"],
             "existencias": fila["existencias"],
-            "precio": precios.precio_unitario(fila["costo_promedio_cop"], tipo_cliente, regla, descuento, hoy),
-            "en_oferta": precios.oferta_vigente(regla, hoy) and descuento > 0,
+            "precio": lista,
+            "precio_aliado": aliado.precio,
+            "precio_frecuente": precios.cotizar(lista, costo, 1, precios.FRECUENTES, regla).precio,
+            "precio_cupon": precios.cotizar(lista, costo, 1, precios.NUEVOS, regla, precios.ACTIVO).precio if cupon_activo else None,
+            "marca_comercial": fila["marca_comercial"],
+            "ref_fabricante": fila["ref_fabricante"],
+            "garantia_meses": fila["garantia_meses"],
+            "vehiculos": fila["vehiculos"],
+            "advertencia": fila["advertencia"],
+            "compatibilidad": "confirmada" if fila["sku"] in confirmadas else "por_validar",
         }
         if usuario is not None:
             reorden = inventario.punto_reorden(
@@ -177,18 +194,31 @@ def listar_referencias(
             item |= {
                 "ubicacion": fila["ubicacion"],
                 "stock_minimo": fila["stock_minimo"],
+                "stock_registrado": fila["stock_registrado"],
+                "diferencia_registro": fila["stock_registrado"] - fila["existencias"],
+                "critico": fila["existencias"] <= fila["stock_minimo"],
                 "punto_reorden": reorden,
                 "pedir": fila["existencias"] <= reorden,
                 "tiempo_reposicion_dias": fila["tiempo_reposicion_dias"],
             }
         if es_gerencia:
             item |= {
-                "costo_promedio_cop": fila["costo_promedio_cop"],
-                "precio_minimo": precios.precio_minimo(fila["costo_promedio_cop"], regla),
-                "oferta_descuento": fila["oferta_descuento"],
+                "costo_promedio_cop": costo,
+                "precio_minimo": precios.precio_minimo(costo, regla),
+                "margen_lista": float(round(precios.margen(lista, costo), 4)),
             }
         referencias.append(item)
-    return {"tipo_cliente": tipo_cliente, "filtro_vehiculo_aplicado": filtro_vehiculo, "referencias": referencias}
+    return {
+        "tipo_cliente": tipo_cliente,
+        "filtro_vehiculo_aplicado": filtro_vehiculo,
+        "cupon": {"codigo": regla.cupon_codigo, "descuento": float(regla.cupon_descuento),
+                  "hasta": regla.cupon_hasta.isoformat() if regla.cupon_hasta else None} if cupon_activo else None,
+        "descuento_aliado": float(regla.descuento_aliado),
+        "aliado_min_unidades": regla.aliado_min_unidades,
+        "domicilio_cop": int(parametros.get("domicilio_cop") or 0),
+        "proxima_ruta": seguimiento.proxima_ruta(config.ahora()),
+        "referencias": referencias,
+    }
 
 
 # ---------- solicitudes ----------
@@ -208,6 +238,7 @@ class SolicitudEntrada(BaseModel):
     comentario: str | None = Field(default=None, max_length=500)
     ley_1581: bool
     autoriza_seguimiento: bool = False
+    cupon: str | None = Field(default=None, max_length=20)
 
     @field_validator("correo")
     @classmethod
@@ -264,17 +295,19 @@ def crear_solicitud(
 
     regla, parametros = _regla(con)
     llegada = config.ahora()
-    # Regla por segmento (cartera RFM): el cliente que ya compró recibe el descuento de su segmento.
+    # Regla de precio del Frente de Negocio: segmento del cliente + cupón, nunca por debajo del piso.
     cortes = cartera.Cortes.desde_parametros(parametros)
-    segmento = cartera.segmento_de(con, datos.correo, llegada.date(), cortes)
-    precio = precios.precio_unitario(
-        referencia["costo_promedio_cop"],
-        datos.tipo_cliente,
-        regla,
-        Decimal(referencia["oferta_descuento"]),
-        llegada.date(),
-        cortes.descuentos.get(segmento, Decimal(0)),
-    )
+    segmento = cartera.segmento_de(con, datos.correo, datos.tipo_cliente, cortes)
+    estado_cupon = precios.estado_cupon(regla, datos.cupon, llegada.date())
+    if estado_cupon == precios.INVALIDO:
+        raise HTTPException(status_code=422, detail="Ese cupón no existe.")
+    ya_usado = estado_cupon == precios.ACTIVO and con.execute(
+        "SELECT 1 FROM solicitudes WHERE lower(correo) = ? AND promo_status = ? AND resultado = 'ganada'",
+        (datos.correo, precios.ACTIVO),
+    ).fetchone() is not None
+    lista = precio_lista(referencia, regla)
+    cotizacion = precios.cotizar(lista, referencia["costo_promedio_cop"], datos.cantidad, segmento, regla, estado_cupon, ya_usado)
+    precio = cotizacion.precio
     hay_existencias = referencia["existencias"] >= datos.cantidad
     vigencia = (llegada.date() + timedelta(days=int(parametros["vigencia_dias"]))).isoformat()
 
@@ -283,8 +316,9 @@ def crear_solicitud(
             """INSERT INTO solicitudes (hora_llegada, registrado_por, cliente, correo, tipo_cliente, canal,
                    codigo_campana, marca, linea, anio, sku, cantidad, comentario, ley_1581,
                    autoriza_seguimiento, estado, respuesta_automatica, precio_unitario, total,
-                   vigencia_hasta, hora_respuesta, version_instrucciones, segmento)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   vigencia_hasta, hora_respuesta, version_instrucciones, segmento,
+                   precio_lista, regla_precio, cupon, promo_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 llegada.isoformat(),
                 registrado_por,
@@ -308,6 +342,10 @@ def crear_solicitud(
                 config.ahora().isoformat() if hay_existencias else None,
                 parametros["version_instrucciones"],
                 segmento or "Prospecto",
+                lista,
+                cotizacion.regla,
+                datos.cupon.upper() if datos.cupon else None,
+                cotizacion.promo_status,
             ),
         )
         id_solicitud = cursor.lastrowid
@@ -329,14 +367,19 @@ def crear_solicitud(
         return {
             "codigo": codigo,
             "estado": ESTADO_RESPONDIDA,
+            "precio_lista": lista,
             "precio_unitario": precio,
             "total": precio * datos.cantidad,
+            "regla_precio": cotizacion.regla,
+            "promo_status": cotizacion.promo_status,
+            "segmento": segmento or "Prospecto",
             "vigencia_hasta": vigencia,
             "mensaje": "Te enviamos la cotización a tu correo.",
         }
     return {
         "codigo": codigo,
         "estado": ESTADO_ESPERANDO,
+        "promo_status": cotizacion.promo_status,
         "mensaje": "Un asesor revisa la disponibilidad y te responde por correo.",
     }
 
@@ -476,6 +519,12 @@ def _revisar_roas(con: sqlite3.Connection, tareas: BackgroundTasks) -> None:
         tareas.add_task(make.avisar_roas_bajo, por_avisar)
 
 
+@router.get("/tablero")
+def tablero(_: dict = Depends(usuario_actual)):
+    """Dirección del tablero comercial que el CRM muestra en la sección Tablero."""
+    return {"url": config.tablero_url()}
+
+
 @router.get("/listas")
 def listas():
     return {
@@ -510,21 +559,23 @@ def cambiar_parametro(
         raise HTTPException(status_code=404, detail="Ese parámetro no existe.")
     propuestos = db.leer_parametros(con) | {clave: cambio.valor.strip()}
     try:
-        regla = precios.Regla.desde_parametros(propuestos)
-        int(propuestos["vigencia_dias"])
-        int(propuestos["plazo_recordatorio_min"])
+        precios.Regla.desde_parametros(propuestos)
         cartera.Cortes.desde_parametros(propuestos)
+        enteros = ("vigencia_dias", "plazo_recordatorio_min", "plazo_segundo_recordatorio_min",
+                   "max_mensajes_seguimiento", "cpa_maximo", "domicilio_cop")
+        if any(int(propuestos[c]) < 0 for c in enteros) or int(propuestos["vigencia_dias"]) < 1:
+            raise ValueError("entero fuera de rango")
         if Decimal(propuestos["umbral_roas"]) < 0:
             raise ValueError("umbral negativo")
-    except (ValueError, ArithmeticError):
+        if propuestos["seguimiento_solo_horario"] not in ("si", "no"):
+            raise ValueError("si o no")
+    except (ValueError, ArithmeticError, KeyError):
         raise HTTPException(status_code=422, detail="Valor inválido para ese parámetro.") from None
     if propuestos["version_instrucciones"] not in gemini.versiones():
         raise HTTPException(status_code=422, detail="Esa versión de instrucciones no existe en gemini/.")
-    if not (0 <= regla.margen_minimo <= regla.margen_taller and regla.margen_minimo <= regla.margen_particular):
-        raise HTTPException(status_code=422, detail="Los márgenes no pueden quedar por debajo del margen mínimo.")
     with con:
         con.execute("UPDATE parametros SET valor = ? WHERE clave = ?", (cambio.valor.strip(), clave))
         db.auditar(con, usuario["correo"], "cambiar parámetro", "parametros", clave, f"{anterior['valor']} -> {cambio.valor.strip()}")
-    if clave == "umbral_roas":
+    if clave in ("umbral_roas", "cpa_maximo"):
         _revisar_roas(con, tareas)
     return {"clave": clave, "valor": cambio.valor.strip()}

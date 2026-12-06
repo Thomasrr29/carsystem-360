@@ -66,6 +66,7 @@ def _expediente(fila, conocimiento: list[dict]) -> str:
             "producto": fila["producto"],
             "cantidad_pedida": fila["cantidad"],
             "existencias": fila["existencias"],
+            "existencias_bajo_minimo": "stock_minimo" in fila.keys() and fila["existencias"] <= fila["stock_minimo"],
             "tiempo_reposicion_dias": fila["tiempo_reposicion_dias"],
             "tipo_cliente": fila["tipo_cliente"],
             "canal": fila["canal"],
@@ -161,7 +162,7 @@ def atender_sin_existencias(id_solicitud: int) -> None:
     conexion = db.conectar()
     try:
         fila = conexion.execute(
-            """SELECT s.*, r.producto, r.existencias, r.tiempo_reposicion_dias
+            """SELECT s.*, r.producto, r.existencias, r.tiempo_reposicion_dias, r.stock_minimo
                FROM solicitudes s JOIN referencias r ON r.sku = s.sku WHERE s.id = ?""",
             (id_solicitud,),
         ).fetchone()
