@@ -1,0 +1,17 @@
+Mesa: carsystem-mesa-A-05 (Car System Mesa B02)
+Reto: AVANZADO (nivel alto) - Bootcamp 2, CarSystem 360.
+
+Integrantes:
+Estefania Cano
+Luz Aida Gonzalez Aguirre
+Miguel Mejia
+Maria Camila Garcia
+Alejandra Vargas
+Pedro
+Thomas Restrepo
+Mariana Escobar Garcia
+
+URL del MVP: 1. Página cliente cotiza: https://carsystem-360-production.up.railway.app/ - 2. CRM:https://carsystem-360-production.up.railway.app/crm.html 
+URL de la API: 
+Repositorio: https://github.com/Thomasrr29/carsystem-mesa-a05
+Script.google.com: https://script.google.com/macros/s/AKfycbx_gKNNlMKPVYNQHb4_zB9KhXiOdtvjaJ62gjC1eLx4QTvOTOfnf0MrBRQgl2Z8Ncrf-Q/exec
