@@ -1,4 +1,4 @@
-Mesa: carsystem-mesa-A-05 (Car System Mesa B02)
+Mesa: carsystem-mesa-A-05 
 Reto: AVANZADO (nivel alto) - Bootcamp 2, CarSystem 360.
 
 Integrantes:
